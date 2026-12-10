@@ -177,3 +177,5 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Added FFmpeg assembly of a saved moment into a standalone MP4, using a concat manifest and trimming to the selected session-time range.
 - Export refuses to overwrite existing files, runs without a shell, applies a standard H.264/AAC output profile and removes temporary manifests and failed partial outputs.
 - Added mocked tests for successful export command flow and failure cleanup. Real media/FFmpeg codec compatibility and UI/job integration remain to be smoke-tested.
+
+- Extended the FFmpeg backend tests to exercise completed-segment CSV ingestion, buffer indexing, segment callbacks and recent-moment pinning without requiring a real capture device.
