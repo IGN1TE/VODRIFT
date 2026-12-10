@@ -124,3 +124,11 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Rendered clip records include score breakdowns and ranking reasons; the publishing queue remains approval-gated.
 - Test files use the repository's standard-library unittest runner (no extra pytest dependency).
 - Gameplay event detection is still an adapter contract/evidence input; no unsupported gameplay classifier or accuracy claim has been added.
+
+
+### December 10, 2026 — detector adapter contract
+- Added a model-agnostic detector registry with declared event/modality capabilities, version metadata and optional availability checks.
+- Adapter execution is isolated: unavailable models are reported separately, adapter failures are captured without aborting other detectors, and outputs must be validated `Detection` records.
+- Accepted evidence receives adapter name/version provenance and is returned in timestamp order.
+- Added deterministic unit tests for capability reporting, provenance, unavailable adapters, failures, invalid outputs and registry validation.
+- This is an integration contract only; no gameplay model is bundled, downloaded, or claimed accurate.
