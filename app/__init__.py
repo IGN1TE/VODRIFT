@@ -1,0 +1,1 @@
+"""VODRIFT desktop application package."""
