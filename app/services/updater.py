@@ -19,8 +19,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.version import VERSION
+
 REPOSITORY = "IGN1TE/VODRIFT"
-CURRENT_VERSION = "0.2.0"
+CURRENT_VERSION = VERSION
 API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 USER_AGENT = "VODRIFT-Updater"
 
@@ -64,8 +66,7 @@ def check_for_update(current_version: str = CURRENT_VERSION) -> UpdateInfo | Non
 
     assets = release.get("assets") or []
     asset = next(
-        (item for item in assets
-         if str(item.get("name", "")).lower() == "vodrift-windows.zip"),
+        (item for item in assets if str(item.get("name", "")).lower() == "vodrift-windows.zip"),
         None,
     )
     if not asset:
@@ -144,13 +145,8 @@ try {
 """.strip(),
             encoding="utf-8",
         )
-        # The extracted app is staged beside the installation so directory rename
-        # stays on the same volume. The archive and helper remain outside the app.
         staged_app = staging / "app"
         extracted.rename(staged_app)
-        script = staging / "install-update.ps1"
-        # Store arguments in a small launcher file; paths are passed as arguments,
-        # not interpolated into executable PowerShell source.
         launcher = staging / "launch-update.cmd"
         launcher.write_text(
             '@echo off\r\n'
@@ -170,6 +166,9 @@ def launch_staged_update(launcher: Path) -> None:
     if os.name != "nt":
         raise UpdateError("Windows is required to install this update.")
     flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-    subprocess.Popen(["cmd.exe", "/c", str(Path(launcher).resolve())],
-                     cwd=str(Path(launcher).resolve().parent),
-                     creationflags=flags, close_fds=True)
+    subprocess.Popen(
+        ["cmd.exe", "/c", str(Path(launcher).resolve())],
+        cwd=str(Path(launcher).resolve().parent),
+        creationflags=flags,
+        close_fds=True,
+    )
