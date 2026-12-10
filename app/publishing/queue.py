@@ -140,5 +140,8 @@ def schedule_two_daily(queue: PublishingQueue, videos: list[Path], day: date,
     texts = captions or ["", ""]
     if len(texts) != 2:
         raise QueueError("Provide either zero or exactly two captions.")
+    missing = [str(Path(video)) for video in videos if not Path(video).expanduser().is_file()]
+    if missing:
+        raise QueueError("Cannot schedule a missing rendered video: " + ", ".join(missing))
     return [queue.enqueue(videos[index], texts[index], timezone, slots[index])
             for index in range(2)]
