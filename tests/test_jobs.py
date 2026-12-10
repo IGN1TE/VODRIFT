@@ -29,6 +29,17 @@ class JobQueueTests(unittest.TestCase):
             self.assertEqual(item["status"], "queued")
             self.assertIn("Recovered", item["message"])
 
+
+    def test_queued_job_can_be_paused_and_resumed_before_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = JobQueue(Path(tmp) / "jobs.sqlite3")
+            job_id = queue.enqueue("render")
+            queue.pause_queued(job_id)
+            self.assertEqual(queue.list_jobs()[0]["status"], "paused")
+            self.assertIsNone(queue.claim_next(("render",)))
+            queue.resume(job_id)
+            self.assertEqual(queue.claim_next(("render",))["id"], job_id)
+
     def test_invalid_transitions_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             queue = JobQueue(Path(tmp) / "jobs.sqlite3")
