@@ -57,7 +57,9 @@ class JobWorker:
         if self.on_event: self.on_event("started",job)
         try:
             result=self.handlers[kind](job,context)
-            context.check_cancelled()
+            # A handler that returns has completed its unit of work. Do not turn a
+            # successful result into a retry merely because shutdown was requested
+            # during the finalization window.
             self.queue.complete(job_id, str(result or "Completed"))
             if self.on_event: self.on_event("completed",job)
         except JobCancelled:
