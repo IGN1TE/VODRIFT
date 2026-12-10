@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.pipeline import create_daily_clip_batch, PipelineError
+from app.publishing.queue import QueueError
 
 
 class PipelineBatchSafetyTests(unittest.TestCase):
@@ -66,8 +67,8 @@ class PipelineBatchSafetyTests(unittest.TestCase):
 
     def test_queue_failure_removes_unqueued_renders(self):
         def fail_schedule(*args, **kwargs):
-            raise RuntimeError("queue unavailable")
-        with self.assertRaisesRegex(RuntimeError, "queue unavailable"):
+            raise QueueError("queue unavailable")
+        with self.assertRaisesRegex(PipelineError, "queue unavailable"):
             self.run_pipeline(self.render_file, schedule=fail_schedule)
         self.assertEqual(list(self.output.glob("*.mp4")), [])
 
