@@ -161,3 +161,60 @@ class FFmpegLiveCapture:
         except (OSError, csv.Error) as exc:
             if self.on_error:
                 self.on_error(f"Could not read FFmpeg segment index: {exc}")
+
+
+def _concat_quote(path: Path) -> str:
+    """Quote a local path for FFmpeg's concat demuxer file syntax."""
+    value = str(path.resolve())
+    if "\\n" in value or "\\r" in value:
+        raise LiveCaptureError("Capture paths cannot contain line breaks.")
+    return "'" + value.replace("'", "'\\\\''") + "'"
+
+
+def export_saved_moment(buffer: RollingCaptureBuffer, moment_id: str,
+                        output_path: str | Path, *, ffmpeg_path: str | None = None,
+                        timeout: float = 600) -> Path:
+    """Assemble a pinned moment into a standalone MP4 using FFmpeg.
+
+    The saved range is trimmed against the first retained segment's source
+    timeline. Existing outputs are never overwritten; failed partial exports
+    are removed. This runs synchronously and should be called from a job worker.
+    """
+    executable = ffmpeg_path or shutil.which("ffmpeg")
+    if not executable:
+        raise LiveCaptureError("FFmpeg was not found.")
+    moments = {item.moment_id: item for item in buffer.moments}
+    moment = moments.get(moment_id)
+    if moment is None:
+        raise LiveCaptureError("Saved moment was not found.")
+    paths = buffer.moment_paths(moment_id)
+    if not paths:
+        raise LiveCaptureError("Saved moment has no retained segments.")
+    output = Path(output_path).expanduser().resolve()
+    if output.exists():
+        raise LiveCaptureError("The selected export path already exists; choose a new filename.")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    concat_file = buffer.directory / f"moment-{moment_id}.concat.txt"
+    first_segment = next(item for item in buffer.segments if item.segment_id == moment.segment_ids[0])
+    offset = max(0.0, moment.start_time - first_segment.start_time)
+    duration = moment.end_time - moment.start_time
+    try:
+        concat_file.write_text("".join(f"file {_concat_quote(path)}\\n" for path in paths), encoding="utf-8")
+        command = [executable, "-hide_banner", "-loglevel", "error", "-f", "concat",
+                   "-safe", "0", "-i", str(concat_file), "-ss", f"{offset:.3f}",
+                   "-t", f"{duration:.3f}", "-map", "0:v:0", "-map", "0:a?",
+                   "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                   "-c:a", "aac", "-movflags", "+faststart", str(output)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
+                                check=False, shell=False)
+        if result.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
+            detail = (result.stderr or "FFmpeg produced no output.").strip()[-1200:]
+            raise LiveCaptureError(f"Moment export failed: {detail}")
+        return output
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise LiveCaptureError(f"Moment export could not complete: {exc}") from exc
+    finally:
+        concat_file.unlink(missing_ok=True)
+        # Never leave a partial output that looks like a completed clip.
+        if output.exists() and output.stat().st_size == 0:
+            output.unlink(missing_ok=True)
