@@ -17,6 +17,7 @@ from app.hardware import detect_hardware, recommended_profile
 from app.services.database import Database
 from app.services.jobs import JobQueue, JobError
 from app.services.job_worker import JobWorker
+from app.services.folder_watcher import FolderWatcher
 from app.services.job_handlers import daily_clip_pipeline_handler
 from app.services.media import VIDEO_SUFFIXES, probe_duration
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
@@ -43,6 +44,11 @@ def heading(text: str) -> QLabel:
 
 class JobSignals(QObject):
     event = Signal(str, object)
+
+
+class FolderWatcherSignals(QObject):
+    scanned = Signal(object)
+    error = Signal(str)
 
 
 class HighlightWorker(QThread):
@@ -117,6 +123,11 @@ class MainWindow(QMainWindow):
         self.nav_buttons: list[QPushButton] = []
         self._build_shell()
         self._build_pages()
+        self.folder_watcher_signals = FolderWatcherSignals(self)
+        self.folder_watcher_signals.scanned.connect(self._on_watched_folders_scanned)
+        self.folder_watcher_signals.error.connect(self._on_watched_folder_error)
+        self.folder_watcher: FolderWatcher | None = None
+        self._configure_folder_watcher()
         self.setStyleSheet(APP_STYLE)
         self.auth_timer = QTimer(self)
         self.auth_timer.setInterval(500)
@@ -419,6 +430,18 @@ class MainWindow(QMainWindow):
         row=QHBoxLayout(); row.addWidget(self.output_edit,1); row.addWidget(choose)
         wrapper=QWidget(); wrapper.setLayout(row)
         form.addRow("Processing profile",self.profile_combo); form.addRow("Clip output folder",wrapper)
+        self.watch_folders_checkbox=QCheckBox("Automatically monitor recording folders")
+        self.watch_folders_checkbox.setChecked(bool(self.settings.get("watch_folders_enabled",False)))
+        self.watch_folders_edit=QLineEdit("; ".join(self.settings.get("watched_folders",[])))
+        self.watch_folders_edit.setPlaceholderText("Folder paths separated by semicolons")
+        watch_row=QHBoxLayout(); watch_row.addWidget(self.watch_folders_edit,1)
+        browse_watch=QPushButton("Add folder…"); browse_watch.clicked.connect(self.choose_watched_folder)
+        watch_row.addWidget(browse_watch)
+        watch_wrapper=QWidget(); watch_wrapper.setLayout(watch_row)
+        form.addRow("Watched folders",watch_wrapper)
+        form.addRow("Folder monitoring",self.watch_folders_checkbox)
+        self.watch_status=QLabel("Folder monitoring is disabled."); self.watch_status.setObjectName("muted")
+        form.addRow("Watcher status",self.watch_status)
         save=QPushButton("Save settings"); save.setObjectName("primary"); save.clicked.connect(self.save_preferences)
         layout.addWidget(card); layout.addWidget(save,alignment=Qt.AlignmentFlag.AlignLeft)
         update_row=QHBoxLayout()
@@ -683,6 +706,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Background worker encountered an internal error.")
 
     def closeEvent(self, event):
+        if getattr(self, "folder_watcher", None):
+            self.folder_watcher.stop(timeout=5.0)
         if getattr(self, "job_refresh_timer", None):
             self.job_refresh_timer.stop()
         if getattr(self, "job_worker", None):
@@ -912,11 +937,57 @@ class MainWindow(QMainWindow):
             if self.update_button:
                 self.update_button.setEnabled(True)
 
+    def choose_watched_folder(self):
+        folder=QFileDialog.getExistingDirectory(self,"Choose a recording folder",str(Path.home() / "Videos"))
+        if not folder:
+            return
+        current=[item.strip() for item in self.watch_folders_edit.text().split(";") if item.strip()]
+        if folder not in current:
+            current.append(folder)
+        self.watch_folders_edit.setText("; ".join(current))
+
+    def _configure_folder_watcher(self):
+        if self.folder_watcher:
+            self.folder_watcher.stop(timeout=2.0)
+            self.folder_watcher=None
+        folders=self.settings.get("watched_folders",[])
+        enabled=bool(self.settings.get("watch_folders_enabled",False))
+        if not enabled or not folders:
+            if hasattr(self,"watch_status"):
+                self.watch_status.setText("Folder monitoring is disabled or no folders are configured.")
+            return
+        self.folder_watcher=FolderWatcher(
+            self.db, folders, interval_seconds=int(self.settings.get("folder_watch_interval_seconds",60)),
+            on_scan=lambda result: self.folder_watcher_signals.scanned.emit(result),
+            on_error=lambda path, exc: self.folder_watcher_signals.error.emit(f"{path}: {exc}"),
+        )
+        self.folder_watcher.start(scan_immediately=True)
+        if hasattr(self,"watch_status"):
+            self.watch_status.setText(f"Monitoring {len(folders)} folder(s); checking every {self.settings.get('folder_watch_interval_seconds',60)} seconds.")
+
+    def _on_watched_folders_scanned(self, result):
+        added=sum(len(ids) for ids in result.values())
+        if added:
+            self.refresh_library()
+            self.refresh_overview()
+            self.statusBar().showMessage(f"Watched folders found {added} new or updated recording(s).",7000)
+        if hasattr(self,"watch_status"):
+            self.watch_status.setText(f"Last scan checked {len(result)} folder(s); {added} recording(s) imported/updated.")
+
+    def _on_watched_folder_error(self, message):
+        if hasattr(self,"watch_status"):
+            self.watch_status.setText("A watched folder could not be scanned. Check its path and permissions.")
+        self.statusBar().showMessage(f"Folder watcher: {message}",10000)
+
     def save_preferences(self):
         self.settings["profile"]=self.profile_combo.currentText()
         self.settings["output_directory"]=self.output_edit.text().strip()
         self.settings["use_speech_ai"]=self.speech_ai_checkbox.isChecked()
-        save_settings(self.settings); self.stat_profile.value_label.setText(self.settings["profile"])
+        self.settings["watch_folders_enabled"]=self.watch_folders_checkbox.isChecked()
+        self.settings["watched_folders"]=[item.strip() for item in self.watch_folders_edit.text().split(";") if item.strip()]
+        save_settings(self.settings)
+        self._configure_folder_watcher()
+        self.stat_profile.value_label.setText(self.settings["profile"])
         QMessageBox.information(self,"Settings saved","Your VODRIFT settings have been saved.")
 
 def main():
