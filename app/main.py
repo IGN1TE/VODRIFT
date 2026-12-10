@@ -1,6 +1,7 @@
 """VODRIFT Studio — Twitch VOD library and local clipping foundation."""
 from __future__ import annotations
 import re, sys, webbrowser
+from datetime import date, time
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl, QThread, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
@@ -10,7 +11,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView,
     QFormLayout, QInputDialog,
 )
-from app.config import load_settings, save_settings
+from app.config import APP_DIR, load_settings, save_settings
 from app.hardware import detect_hardware, recommended_profile
 from app.services.database import Database
 from app.services.media import VIDEO_SUFFIXES, probe_duration
@@ -18,6 +19,7 @@ from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, c
 from app.integrations.twitch.client import TwitchClient
 from app.engine.clipping import render_clip, ClipError, ffmpeg_available
 from app.engine.highlights import analyze_audio, HighlightError, save_highlights
+from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
 from app.ui.theme import APP_STYLE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,6 +58,7 @@ class MainWindow(QMainWindow):
         icon = ROOT / "assets" / "icons" / "vodrift.svg"
         if icon.exists(): self.setWindowIcon(QIcon(str(icon)))
         self.db = Database()
+        self.publish_queue = PublishingQueue(APP_DIR / 'publishing.sqlite3')
         self.settings = load_settings()
         self.hardware = detect_hardware()
         self.twitch_auth: TwitchAuth | None = None
@@ -84,7 +87,7 @@ class MainWindow(QMainWindow):
         side.addWidget(brand); side.addWidget(tagline); side.addSpacing(28)
         nav_items = [("Overview","⌂   Overview"),("VOD Library","▤   VOD Library"),
                      ("Twitch","◉   Twitch"),("Clip Studio","✂   Clip Studio"),
-                     ("Hardware","◈   Hardware"),("Settings","⚙   Settings")]
+                     ("Hardware","◈   Hardware"),("Publishing","◷   Publishing"),("Settings","⚙   Settings")]
         for index, (name, label) in enumerate(nav_items):
             button = QPushButton(label); button.setObjectName("nav"); button.setCheckable(True)
             button.clicked.connect(lambda checked=False, i=index: self.show_page(i))
@@ -100,6 +103,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._twitch_page())
         self.stack.addWidget(self._clips_page())
         self.stack.addWidget(self._hardware_page())
+        self.stack.addWidget(self._publishing_page())
         self.stack.addWidget(self._settings_page())
 
     def show_page(self,index):
@@ -110,6 +114,7 @@ class MainWindow(QMainWindow):
         elif index==2: self.refresh_twitch_status()
         elif index==4: self.refresh_hardware()
         elif index==3: self.refresh_clip_library()
+        elif index==5: self.refresh_publish_queue()
 
     def _page(self,title,subtitle=""):
         page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(30,27,30,28); layout.setSpacing(16)
@@ -214,6 +219,99 @@ class MainWindow(QMainWindow):
         self.clip_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.clip_table,1); self.refresh_clip_library()
         return page
+
+    def _publishing_page(self):
+        page,layout=self._page("Publishing","Two daily TikTok slots, with human approval required before anything can be posted.")
+        schedule=panel(); form=QFormLayout(schedule); form.setContentsMargins(18,16,18,16)
+        self.post_timezone=QLineEdit(self.settings.get("posting_timezone","UTC"))
+        self.post_first=QLineEdit(self.settings.get("posting_time_1","12:00"))
+        self.post_second=QLineEdit(self.settings.get("posting_time_2","18:00"))
+        form.addRow("Timezone (IANA)",self.post_timezone)
+        form.addRow("First daily post (HH:MM)",self.post_first)
+        form.addRow("Second daily post (HH:MM)",self.post_second)
+        layout.addWidget(schedule)
+        actions=QHBoxLayout()
+        add=QPushButton("＋ Queue two vertical clips"); add.setObjectName("primary"); add.clicked.connect(self.queue_two_clips)
+        approve=QPushButton("Approve selected"); approve.clicked.connect(self.approve_queue_item)
+        reject=QPushButton("Reject selected"); reject.clicked.connect(self.reject_queue_item)
+        refresh=QPushButton("Refresh"); refresh.clicked.connect(self.refresh_publish_queue)
+        for button in (add,approve,reject,refresh): actions.addWidget(button)
+        actions.addStretch(1); layout.addLayout(actions)
+        self.publish_table=QTableWidget(0,5)
+        self.publish_table.setHorizontalHeaderLabels(["Status","Scheduled","Video","Caption","Queue ID"])
+        self.publish_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.publish_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        for col in (0,1,4): self.publish_table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.ResizeToContents)
+        for col in (2,3): self.publish_table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.publish_table,1)
+        self.publish_status=QLabel("Clips remain pending approval until you approve them."); self.publish_status.setObjectName("muted")
+        layout.addWidget(self.publish_status)
+        hint=QLabel("TikTok direct publishing still requires a registered developer app, approved video.publish scope and an authorized account. VODRIFT will not publish an unapproved clip.")
+        hint.setObjectName("muted"); hint.setWordWrap(True); layout.addWidget(hint)
+        self.refresh_publish_queue()
+        return page
+
+    def refresh_publish_queue(self):
+        if not hasattr(self,"publish_table"): return
+        rows=self.publish_queue.list_items()
+        self.publish_table.setRowCount(len(rows))
+        for index,item in enumerate(rows):
+            values=[item["status"],item.get("scheduled_at") or "Not scheduled",
+                    Path(item["video_path"]).name,item.get("caption",""),str(item["id"])]
+            for column,value in enumerate(values):
+                cell=QTableWidgetItem(str(value))
+                if column==0: cell.setData(Qt.ItemDataRole.UserRole,item["id"])
+                self.publish_table.setItem(index,column,cell)
+        pending=sum(1 for item in rows if item["status"]=="pending_approval")
+        self.publish_status.setText(f"{len(rows)} queued clip(s) · {pending} awaiting your approval.")
+
+    def _selected_queue_id(self):
+        if not hasattr(self,"publish_table"): return None
+        selected=self.publish_table.selectionModel().selectedRows()
+        if not selected: return None
+        cell=self.publish_table.item(selected[0].row(),0)
+        return int(cell.data(Qt.ItemDataRole.UserRole)) if cell else None
+
+    def queue_two_clips(self):
+        paths,_=QFileDialog.getOpenFileNames(self,"Choose two rendered vertical clips",
+            self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")),
+            "MP4 videos (*.mp4)")
+        if len(paths)!=2:
+            QMessageBox.information(self,"Choose two clips","Select exactly two rendered vertical MP4 clips to fill today's two posting slots.")
+            return
+        try:
+            first=time.fromisoformat(self.post_first.text().strip())
+            second=time.fromisoformat(self.post_second.text().strip())
+            timezone=self.post_timezone.text().strip()
+            ids=schedule_two_daily(self.publish_queue,[Path(path) for path in paths],
+                                   date.today(),timezone,first,second)
+            self.settings["posting_timezone"]=timezone
+            self.settings["posting_time_1"]=first.strftime("%H:%M")
+            self.settings["posting_time_2"]=second.strftime("%H:%M")
+            save_settings(self.settings)
+            self.refresh_publish_queue()
+            QMessageBox.information(self,"Clips queued",
+                f"Added two clips to today's schedule. Both are pending your approval.\nQueue IDs: {ids[0]}, {ids[1]}")
+        except (ValueError,QueueError) as exc:
+            QMessageBox.warning(self,"Could not schedule clips",str(exc))
+
+    def approve_queue_item(self):
+        item_id=self._selected_queue_id()
+        if item_id is None:
+            QMessageBox.information(self,"Select a clip","Choose a queue item first."); return
+        try:
+            self.publish_queue.approve(item_id)
+            self.refresh_publish_queue()
+        except QueueError as exc: QMessageBox.warning(self,"Approval failed",str(exc))
+
+    def reject_queue_item(self):
+        item_id=self._selected_queue_id()
+        if item_id is None:
+            QMessageBox.information(self,"Select a clip","Choose a queue item first."); return
+        try:
+            self.publish_queue.reject(item_id)
+            self.refresh_publish_queue()
+        except QueueError as exc: QMessageBox.warning(self,"Could not reject clip",str(exc))
 
     def _hardware_page(self):
         page,layout=self._page("Hardware","Hardware-aware defaults keep VODRIFT usable on modest PCs.")
