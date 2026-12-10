@@ -1,6 +1,7 @@
 """Approval-first publishing queue and two-post daily scheduler."""
 from __future__ import annotations
 import sqlite3
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -27,10 +28,14 @@ class PublishingQueue:
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )""")
 
+    @contextmanager
     def _connect(self):
         db = sqlite3.connect(self.database)
         db.row_factory = sqlite3.Row
-        return db
+        try:
+            yield db
+        finally:
+            db.close()
 
     def enqueue(self, video_path: Path, caption: str = "", timezone: str = "UTC",
                 scheduled_at: datetime | None = None) -> int:
