@@ -6,6 +6,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app.pipeline import create_daily_clip_batch
+from app.engine.detectors import Detection
+from app.services.creator_profiles import CreatorProfileStore
 from app.publishing.queue import PublishingQueue
 
 
@@ -30,6 +32,15 @@ def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: 
         second_post = time.fromisoformat(str(payload.get("second_post", "18:00")))
 
         context.check_cancelled()
+        creator_preferences = payload.get("creator_preferences") or {}
+        creator_id = str(payload.get("creator_id") or "").strip()
+        if creator_id and getattr(database, "path", None):
+            profile = CreatorProfileStore(database.path).get_profile(creator_id)
+            if profile is not None:
+                creator_preferences = profile["preferences"]
+        detections = [
+            Detection.from_dict(item) for item in (payload.get("detections") or [])
+        ]
         clips = create_daily_clip_batch(
             Path(payload["source"]),
             Path(payload["output"]),
@@ -39,6 +50,8 @@ def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: 
             first_post=first_post,
             second_post=second_post,
             use_speech=bool(payload.get("use_speech", False)),
+            detections=detections,
+            creator_preferences=creator_preferences,
             on_progress=lambda value, message: context.progress(value, message),
         )
     except Exception as exc:
