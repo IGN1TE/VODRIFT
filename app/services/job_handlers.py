@@ -39,6 +39,7 @@ def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: 
             first_post=first_post,
             second_post=second_post,
             use_speech=bool(payload.get("use_speech", False)),
+            on_progress=lambda value, message: context.progress(value, message),
         )
     except Exception as exc:
         # Schedule parsing and cancellation can fail before rendering starts too.
