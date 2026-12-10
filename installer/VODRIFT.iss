@@ -15,7 +15,6 @@ ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 OutputDir=..\dist\installer
 OutputBaseFilename=VODRIFT-Setup
-SetupIconFile=..\assets\icons\vodrift.ico
 UninstallDisplayIcon={app}\VODRIFT.exe
 Compression=lzma2
 SolidCompression=yes
