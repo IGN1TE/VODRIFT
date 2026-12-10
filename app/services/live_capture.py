@@ -65,6 +65,7 @@ class RollingCaptureBuffer:
         self._load_manifest()
         self._recover_orphans()
         self._prune()
+        self._write_manifest()
 
     @property
     def segments(self) -> list[CaptureSegment]:
@@ -104,8 +105,11 @@ class RollingCaptureBuffer:
                                      float(end_time), size, time.time())
             self._segments[segment_id] = segment
             self._prune(protect={segment_id})
-            if segment_id not in self._segments:
-                raise CaptureBufferError("Segment exceeds the configured rolling buffer limits.")
+            if not self._within_limits():
+                self._segments.pop(segment_id, None)
+                candidate.unlink(missing_ok=True)
+                self._write_manifest()
+                raise CaptureBufferError("Saved moments or disk limits leave no room for another segment.")
             self._write_manifest()
             return segment
 
@@ -148,18 +152,19 @@ class RollingCaptureBuffer:
     def _pinned_ids(self) -> set[str]:
         return {segment_id for moment in self._moments.values() for segment_id in moment.segment_ids}
 
+    def _within_limits(self) -> bool:
+        if not self._segments:
+            return True
+        newest = max(item.end_time for item in self._segments.values())
+        oldest = min(item.start_time for item in self._segments.values())
+        return (newest - oldest <= self.max_duration_seconds and
+                sum(item.size_bytes for item in self._segments.values()) <= self.max_bytes)
+
     def _prune(self, protect: set[str] | None = None) -> None:
         protect = protect or set()
         pinned = self._pinned_ids()
-        def over_limit() -> bool:
-            if not self._segments:
-                return False
-            newest = max(item.end_time for item in self._segments.values())
-            oldest = min(item.start_time for item in self._segments.values())
-            return (newest - oldest > self.max_duration_seconds or
-                    sum(item.size_bytes for item in self._segments.values()) > self.max_bytes)
         for segment in sorted(self._segments.values(), key=lambda item: item.start_time):
-            if not over_limit():
+            if self._within_limits():
                 break
             if segment.segment_id in pinned or segment.segment_id in protect:
                 continue
@@ -168,7 +173,7 @@ class RollingCaptureBuffer:
             except OSError:
                 continue
             self._segments.pop(segment.segment_id, None)
-        # A pinned set may exceed the configured cap; never silently delete a saved moment.
+        # If pinned segments alone exceed a newly lowered cap, preserve them rather than corrupt moments.
 
     def _load_manifest(self) -> None:
         if not self.manifest_path.exists():
