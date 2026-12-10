@@ -7,11 +7,13 @@ from zoneinfo import ZoneInfo
 
 from app.pipeline import create_daily_clip_batch
 from app.engine.detectors import Detection
+from app.engine.detector_adapters import DetectorRegistry
 from app.services.creator_profiles import CreatorProfileStore
 from app.publishing.queue import PublishingQueue
 
 
-def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: PublishingQueue) -> str:
+def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: PublishingQueue,
+                                detector_registry: DetectorRegistry | None = None) -> str:
     """Run the approval-first daily clip pipeline and record every valid-VOD outcome."""
     payload = job.get("payload") or {}
     required = ("vod_id", "source", "output", "posting_day", "timezone")
@@ -52,6 +54,7 @@ def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: 
             use_speech=bool(payload.get("use_speech", False)),
             detections=detections,
             creator_preferences=creator_preferences,
+            detector_registry=detector_registry,
             on_progress=lambda value, message: context.progress(value, message),
         )
     except Exception as exc:
