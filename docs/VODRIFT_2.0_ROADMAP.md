@@ -1,0 +1,109 @@
+# VODRIFT 2.0 — Ultimate Production Studio Roadmap
+
+**Approved direction:** Option 4, all major capabilities.  
+**Must-haves:** A gameplay intelligence, B AI highlight scoring, C personal learning, F adaptive editing, G multiple edit versions, H facecam studio, M AI assistant, R live clipping, W multi-platform publishing, Z performance learning.  
+**Development:** dependency order.  
+**Git:** continue on `phase-2-twitch-clipping`; PR #2 stays open and unmerged.
+
+## Product outcome
+
+A local-first production studio:
+**recording/VOD reference → library → multi-signal analysis → ranked highlights → configurable edit variants → human approval → scheduled publishing → analytics → improved recommendations.**
+
+## Existing foundation and gaps
+
+Already present on the branch: PySide6 desktop shell; SQLite VOD metadata/history and durable jobs; Twitch PKCE/Helix metadata discovery; local import and watched-folder foundations; FFmpeg/FFprobe clipping and 9:16 rendering; audio-energy candidates and optional faster-whisper; layered filter-graph foundation; approval-first queue and two daily slots; TikTok posting client groundwork; analytics/resource/audit/plugin/compilation service foundations; Windows packaging and updater groundwork.
+
+Still incomplete: watched-folder service lifecycle/settings integration; fully responsive background execution for all workflows; gameplay-aware and facecam detectors; interactive layered facecam editor; variant comparison; TikTok in-app OAuth/token refresh and continuous scheduler; AI assistant; live capture; YouTube/Instagram providers; performance-driven creator learning.
+
+Important constraints: Twitch Helix exposes VOD metadata/watch references, not a general VOD-file download endpoint. Gameplay classifiers need labeled footage and validation. TikTok and other platforms require current official API eligibility, user authorization and scopes. CI builds do not replace real-PC or authorized-account smoke tests.
+
+## Architecture rules
+
+- PySide6 views call services; long-running work runs in the persistent job worker.
+- One versioned evidence contract: event type, source, start/end timestamps, confidence, explanation and model/version.
+- Creator profiles own preferences, feedback, jobs, accounts, schedules, outputs and analytics; enforce isolation in every query.
+- Source media is immutable. Edit recipes are declarative and reproducible.
+- AI models are optional/lazy-loaded with capability reporting and CPU fallback.
+- Publishing is approval-first, auditable, idempotent and provider-scoped.
+- The assistant uses typed, allowlisted application commands; no arbitrary shell or unrestricted filesystem tools.
+- Missing model signals or platform metrics remain unavailable; never fabricate them.
+
+## Dependency-ordered stages
+
+### 0. Stabilize the current production spine
+Integrate watched-folder monitoring into Settings and app startup/shutdown; move scans, Twitch refresh and media work off the UI thread; standardize job errors, checkpoints, cancellation, retry and partial-output cleanup; verify restart recovery and idempotency.
+
+**Gate:** responsive UI, repeat-safe scans, immutable sources, safe interrupted-job recovery and no partial render treated as complete.
+
+### 1. Shared intelligence and creator foundation
+Add migrations/contracts for creator profiles, detector configuration, feedback, edit recipes, variant groups, model registry and provenance. Standardize timestamped evidence and capability discovery. Build deterministic offline fixtures.
+
+**Gate:** migrations preserve data; evidence is traceable; profiles are isolated; missing models are clearly unavailable.
+
+### 2. A/B/C — Gameplay AI, scoring and learning
+A: add detector adapters incrementally for supported game events, visual cues, facecam reactions and optional OCR/UI signals; correlate with audio, speech and chat when available.  
+B: create explainable ranking from evidence, duration/pacing, signal agreement and creator preferences; deduplicate overlapping candidates and show score contributions.  
+C: capture keep/reject/favorite/trim/edit-choice feedback; begin with transparent per-creator preference weighting before complex model training. Do not train on private media by default.
+
+**Gate:** timestamp/scoring fixture tests; labeled validation set with per-event precision/recall or suitable metrics; explainable recommendations; controlled tests show feedback changes ranking. Do not call an event detector reliable until measured.
+
+### 3. F/G/H — Adaptive editing, variants and facecam studio
+F: define edit recipes for crop/focus/zoom/cuts/transitions/captions/audio; propose edits from evidence but allow manual override.  
+G: create named alternatives from one candidate, save recipe/output/version metadata, preview side-by-side and prevent approved exports being overwritten.  
+H: provide automatic facecam-region suggestions where supported plus manual region selection; circular, square, floating, split-screen and picture-in-picture layouts; configurable backgrounds and per-clip overrides.
+
+**Gate:** preview and render share the same recipe; FFprobe validates dimensions, duration, audio and output integrity; layout geometry tests pass; every automatic choice can be overridden.
+
+### 4. M — VODRIFT AI assistant
+Map natural-language requests to typed commands: search VODs, find moments, explain scores, create variants, adjust edits, summarize jobs and prepare publishing drafts. Require confirmation for consequential actions. Scope every command to the active creator and audit actions.
+
+**Gate:** tests cover ambiguity, permissions and failures; assistant cannot access another creator's data or publish unapproved content; no arbitrary shell execution.
+
+### 5. R — Live clipping
+Start with explicitly configured local/OBS-supported capture sources. Add a bounded rolling buffer, disk quota/retention, timestamped segment saving, live session health, manual save action/hotkey and restart recovery. Reuse the same library/job/detector/editor pipeline. Chat is optional evidence when authorized and available.
+
+**Gate:** long capture respects disk limits; saved ranges are playable and timestamp-correct; restart/stop does not corrupt the library. Test local/synthetic sources before real streaming.
+
+### 6. W — Multi-platform publishing
+Refactor around provider contracts for authorization, capabilities, upload, status reconciliation and metrics. Complete TikTok OAuth/token refresh first; add YouTube Shorts and Instagram Reels only after checking current official API requirements. Add platform-specific export validation, descriptions/privacy options, per-target approval, idempotency and retries.
+
+**Gate:** mocked provider contract tests; each target independently requires approval; expired tokens fail safely. No live-post claim until an authorized account test passes.
+
+### 7. Z — Analytics and performance learning
+Reconcile published IDs and only metrics exposed by each provider. Store provider, value, collection time and freshness. Compare performance by event, duration, recipe, caption and hook; show sample-size warnings. Feed sufficiently fresh, reliable outcomes into creator-specific ranking preferences.
+
+**Gate:** every metric has provenance/freshness; unavailable values are never invented; rate limits do not erase history; controlled tests prove outcomes update recommendations predictably.
+
+### 8. Full desktop integration, performance and release gates
+Integrate all flows into PySide6. Add model management, Lite mode, GPU capability detection, CPU fallback, resource/disk/thermal guardrails, profile switching, notifications and diagnostics. Run Windows install/upgrade/rollback/uninstall smoke tests in addition to CI.
+
+**Gate:** full CI matrix passes on exact branch head; CPU-only works; long jobs survive restart; UI remains responsive; manual Windows and authorized-provider checks are documented separately from CI.
+
+### 9. Later expansion
+Weekly/monthly compilations, long-form generation, team workspaces, creator/editor permissions, signed permission-limited plugins, shareable recipes and optional cloud processing with explicit upload consent/cost controls. These are not prerequisites for the ten must-haves.
+
+## Cross-cutting test strategy
+
+Unit tests for migrations, evidence, scoring, recipes, provider contracts, permissions and state transitions. Deterministic media fixtures for timing, geometry, subtitles and FFprobe. Mock external APIs in CI. Integration tests for restart/recovery, creator isolation, duplicate prevention and approval enforcement. Windows packaging checks plus a separate real-PC smoke-test checklist.
+
+## Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Gameplay model quality and labeled data | Ship per detector; publish measured validation |
+| Facecam layout diversity | Always provide manual region editor |
+| Live capture and disk use | Bounded buffer, quotas, health status |
+| Platform API eligibility changes | Verify official contracts before each provider |
+| Delayed/unavailable metrics | Preserve provenance/freshness; never infer missing values |
+| Assistant misinterpretation | Typed allowlist, confirmations, audit log |
+| GPU/driver variance | Capability checks and tested CPU fallback |
+
+## Delivery rules
+
+1. Work only on the existing branch and PR #2 unless explicitly instructed otherwise.
+2. Keep PR #2 open and unmerged.
+3. Implement in dependency order, with focused tests and documentation per increment.
+4. Run/report CI for the exact latest commit; distinguish CI from physical-device and live-account testing.
+5. Keep all editing styles optional and user-selectable.
+6. Never claim model accuracy, live capture, publishing or updater reliability without corresponding validation.
