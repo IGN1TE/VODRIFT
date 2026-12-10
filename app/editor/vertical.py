@@ -121,7 +121,7 @@ def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
         filters = graph
         if captions:
             srt = write_srt(captions, Path(temp.name) / "captions.srt")
-            escaped = str(srt.resolve()).replace("\\\\", "/").replace(":", "\\:")
+            escaped = str(srt.resolve()).replace("\\", "/").replace(":", "\\:")
             filters = filters.replace(",format=yuv420p", f",subtitles='{escaped}',format=yuv420p")
         destination.parent.mkdir(parents=True, exist_ok=True)
         command = [ffmpeg, "-hide_banner", "-y", "-ss", str(start_seconds), "-i", str(source),
