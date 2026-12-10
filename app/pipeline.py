@@ -90,12 +90,18 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
     safe = re.sub(r"[^A-Za-z0-9_-]+", "_", source.stem).strip("_") or "vod"
     chosen = chosen[:2]
     videos: list[Path] = []
+    created_paths: list[Path] = []
     captions: list[str] = []
     created = []
     for index, candidate in enumerate(chosen, 1):
         if on_progress:
             on_progress(40 + (index - 1) * 25, f"Rendering clip {index} of {len(chosen)}")
-        destination = output_directory / f"{safe}_vertical_{day.isoformat()}_{index}.mp4"
+        base_name = f"{safe}_vertical_{day.isoformat()}_{index}"
+        destination = output_directory / f"{base_name}.mp4"
+        suffix = 2
+        while destination.exists():
+            destination = output_directory / f"{base_name}_{suffix}.mp4"
+            suffix += 1
         clip_captions = []
         if segments:
             for segment in segments:
@@ -111,8 +117,14 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
             render_vertical_clip(source, destination, candidate.start_seconds,
                                  candidate.end_seconds - candidate.start_seconds,
                                  captions=clip_captions)
-        except (EditError, OSError) as exc:
+            if not destination.is_file() or destination.stat().st_size <= 0:
+                raise PipelineError(f"Renderer did not produce a usable file for candidate {index}.")
+        except (EditError, OSError, PipelineError) as exc:
+            for partial in created_paths:
+                partial.unlink(missing_ok=True)
+            destination.unlink(missing_ok=True)
             raise PipelineError(f"Could not render candidate {index}: {exc}") from exc
+        created_paths.append(destination)
         videos.append(destination)
         captions.append("")
         clip_detections = [item for item in (detections or [])
@@ -140,6 +152,8 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
         ids = schedule_two_daily(queue, videos, day, timezone,
                                  first_post, second_post, captions)
     except QueueError as exc:
+        for rendered in created_paths:
+            rendered.unlink(missing_ok=True)
         raise PipelineError(str(exc)) from exc
     for item, queue_id in zip(created, ids):
         item["queue_id"] = queue_id
