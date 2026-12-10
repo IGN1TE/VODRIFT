@@ -1,0 +1,119 @@
+"""Approval-first publishing queue and two-post daily scheduler."""
+from __future__ import annotations
+import sqlite3
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+class QueueError(RuntimeError):
+    pass
+
+class PublishingQueue:
+    """SQLite-backed queue. Nothing is eligible to publish until explicitly approved."""
+    def __init__(self, database: Path):
+        self.database = Path(database)
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS publish_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                video_path TEXT NOT NULL,
+                caption TEXT NOT NULL DEFAULT '',
+                scheduled_at TEXT,
+                timezone TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending_approval',
+                approved_at TEXT,
+                publish_id TEXT,
+                last_error TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )""")
+
+    def _connect(self):
+        db = sqlite3.connect(self.database)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def enqueue(self, video_path: Path, caption: str = "", timezone: str = "UTC",
+                scheduled_at: datetime | None = None) -> int:
+        path = Path(video_path).expanduser().resolve()
+        if not path.is_file():
+            raise QueueError("The rendered video does not exist.")
+        try:
+            ZoneInfo(timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise QueueError(f"Unknown timezone: {timezone}") from exc
+        if scheduled_at is not None:
+            if scheduled_at.tzinfo is None:
+                raise QueueError("Scheduled times must include a timezone.")
+            scheduled_at = scheduled_at.astimezone(ZoneInfo(timezone))
+        with self._connect() as db:
+            cur = db.execute("""INSERT INTO publish_queue
+                (video_path,caption,scheduled_at,timezone,status)
+                VALUES(?,?,?,?, 'pending_approval')""",
+                (str(path), caption.strip(), scheduled_at.isoformat() if scheduled_at else None, timezone))
+            return int(cur.lastrowid)
+
+    def approve(self, item_id: int) -> None:
+        with self._connect() as db:
+            cur = db.execute("""UPDATE publish_queue SET status='approved',
+                approved_at=CURRENT_TIMESTAMP,last_error=NULL
+                WHERE id=? AND status='pending_approval'""", (item_id,))
+            if cur.rowcount != 1:
+                raise QueueError("Only a pending clip can be approved.")
+
+    def reject(self, item_id: int) -> None:
+        with self._connect() as db:
+            cur = db.execute("""UPDATE publish_queue SET status='rejected'
+                WHERE id=? AND status='pending_approval'""", (item_id,))
+            if cur.rowcount != 1:
+                raise QueueError("Only a pending clip can be rejected.")
+
+    def list_items(self, status: str | None = None) -> list[dict]:
+        with self._connect() as db:
+            if status:
+                rows = db.execute("SELECT * FROM publish_queue WHERE status=? ORDER BY scheduled_at,id", (status,)).fetchall()
+            else:
+                rows = db.execute("SELECT * FROM publish_queue ORDER BY created_at DESC,id DESC").fetchall()
+            return [dict(row) for row in rows]
+
+    def due_approved(self, now: datetime | None = None) -> list[dict]:
+        now = now or datetime.now().astimezone()
+        with self._connect() as db:
+            rows = db.execute("""SELECT * FROM publish_queue
+                WHERE status='approved' AND scheduled_at IS NOT NULL
+                ORDER BY scheduled_at,id""").fetchall()
+        due = []
+        for row in rows:
+            when = datetime.fromisoformat(row["scheduled_at"])
+            if when <= now:
+                due.append(dict(row))
+        return due
+
+    def mark_publishing(self, item_id: int) -> None:
+        with self._connect() as db:
+            cur = db.execute("UPDATE publish_queue SET status='publishing' WHERE id=? AND status='approved'", (item_id,))
+            if cur.rowcount != 1:
+                raise QueueError("Clip must be approved before publishing.")
+
+    def mark_published(self, item_id: int, publish_id: str) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE publish_queue SET status='published',publish_id=?,last_error=NULL WHERE id=? AND status='publishing'",
+                       (publish_id, item_id))
+
+    def mark_failed(self, item_id: int, message: str) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE publish_queue SET status='failed',last_error=? WHERE id=? AND status='publishing'",
+                       (message[:1000], item_id))
+
+def two_daily_slots(day: date, timezone: str, first: time = time(12, 0),
+                    second: time = time(18, 0)) -> tuple[datetime, datetime]:
+    """Return two timezone-aware local posting slots; callers assign clips to them."""
+    try:
+        zone = ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise QueueError(f"Unknown timezone: {timezone}") from exc
+    if first == second:
+        raise QueueError("The two daily posting times must be different.")
+    slots = (datetime.combine(day, first, zone), datetime.combine(day, second, zone))
+    if slots[0] >= slots[1]:
+        raise QueueError("The first posting time must be earlier than the second.")
+    return slots
