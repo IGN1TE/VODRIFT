@@ -19,6 +19,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_process": False,
     "max_parallel_jobs": 1,
     "twitch_client_id": "",
+    "watch_folders_enabled": False,
+    "watched_folders": [],
+    "folder_watch_interval_seconds": 60,
 }
 
 def load_settings() -> dict[str, Any]:
