@@ -47,7 +47,7 @@ See [Publishing setup](docs/PUBLISHING.md).
 Run `python -m unittest discover -s tests -v`.
 
 ## Documentation
-- [Roadmap](docs/ROADMAP.md)
+- [VODRIFT 2.0 Upgrade Roadmap](docs/VODRIFT_2.0_ROADMAP.md)\n- [Roadmap](docs/ROADMAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Installation](docs/INSTALLATION.md)
 - [Twitch setup](docs/TWITCH_SETUP.md)
