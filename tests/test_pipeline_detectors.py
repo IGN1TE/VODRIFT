@@ -32,7 +32,7 @@ class PipelineDetectorIntegrationTests(unittest.TestCase):
                 SimpleNamespace(start_seconds=40, end_seconds=60, score=90.0, reason="audio"),
             ]
             with patch("app.pipeline.analyze_audio", return_value=candidates), \
-                 patch("app.pipeline.render_vertical_clip"), \
+                 patch("app.pipeline.render_vertical_clip", side_effect=lambda source, dest, *args, **kwargs: Path(dest).write_bytes(b"rendered")), \
                  patch("app.pipeline.schedule_two_daily", return_value=[1, 2]):
                 clips = create_daily_clip_batch(
                     source, root / "out", object(), date(2026, 12, 10), "UTC",
