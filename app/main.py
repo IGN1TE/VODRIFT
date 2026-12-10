@@ -492,10 +492,12 @@ class MainWindow(QMainWindow):
         if self.highlight_worker and self.highlight_worker.isRunning():
             QMessageBox.information(self, "Analysis running", "VODRIFT is already analyzing a recording.")
             return
+        self.db.record_processing(vod["id"], "audio_highlight_analysis", "running",
+                                  "Audio energy and peak analysis started.", finished=False)
         self.statusBar().showMessage("Analyzing audio for potential highlights…")
         self.highlight_worker = HighlightWorker(source)
-        self.highlight_worker.finished_analysis.connect(lambda results: self._highlights_ready(source, results))
-        self.highlight_worker.failed_analysis.connect(self._highlights_failed)
+        self.highlight_worker.finished_analysis.connect(lambda results: self._highlights_ready(source, results, vod["id"]))
+        self.highlight_worker.failed_analysis.connect(lambda message: self._highlights_failed(message, vod["id"]))
         self.highlight_worker.start()
 
     def create_daily_batch_selected(self):
@@ -517,14 +519,19 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self,"Invalid schedule",str(exc)); return
         output=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        self.db.record_processing(vod["id"], "daily_clip_pipeline", "running",
+                                  "Highlight analysis and vertical rendering started.", finished=False)
         self.statusBar().showMessage("Analyzing VOD and rendering two vertical clips…")
         self.pipeline_worker=PipelineWorker(source,output,self.publish_queue,posting_day,timezone,first,second,
                                             bool(self.settings.get("use_speech_ai",False)))
-        self.pipeline_worker.finished_pipeline.connect(self._daily_batch_ready)
-        self.pipeline_worker.failed_pipeline.connect(self._daily_batch_failed)
+        self.pipeline_worker.finished_pipeline.connect(lambda items: self._daily_batch_ready(items, vod["id"]))
+        self.pipeline_worker.failed_pipeline.connect(lambda message: self._daily_batch_failed(message, vod["id"]))
         self.pipeline_worker.start()
 
-    def _daily_batch_ready(self, items):
+    def _daily_batch_ready(self, items, vod_id=None):
+        if vod_id is not None:
+            self.db.record_processing(vod_id, "daily_clip_pipeline", "completed",
+                                      f"Rendered {len(items)} clip(s); all remain approval-gated.")
         self.statusBar().clearMessage()
         self.refresh_publish_queue()
         self.refresh_clip_library()
@@ -532,11 +539,16 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self,"Daily clips ready",
             "VODRIFT rendered two vertical clips and added them to today's schedule. Both require your approval before publishing.\n\n"+"\n".join(lines))
 
-    def _daily_batch_failed(self, message):
+    def _daily_batch_failed(self, message, vod_id=None):
+        if vod_id is not None:
+            self.db.record_processing(vod_id, "daily_clip_pipeline", "failed", message)
         self.statusBar().clearMessage()
         QMessageBox.warning(self,"Daily clip pipeline failed",message)
 
-    def _highlights_ready(self, source: Path, results):
+    def _highlights_ready(self, source: Path, results, vod_id=None):
+        if vod_id is not None:
+            self.db.record_processing(vod_id, "audio_highlight_analysis", "completed",
+                                      f"Found {len(results)} audio-based candidate(s).")
         self.statusBar().clearMessage()
         report = Path(self.settings.get("output_directory", str(Path.home()/"Videos"/"VODRIFT"))) / (source.stem + "_highlights.json")
         try:
@@ -550,7 +562,9 @@ class MainWindow(QMainWindow):
         lines = [f"{item.start_seconds:.0f}s–{item.end_seconds:.0f}s  |  Score {item.score:.0f}/100  |  {item.reason}" for item in results]
         QMessageBox.information(self, "Potential highlights", "These are audio-based candidates, not confirmed exciting moments:\\n\\n" + "\\n".join(lines) + f"\\n\\nReport saved to:\\n{report}")
 
-    def _highlights_failed(self, message: str):
+    def _highlights_failed(self, message: str, vod_id=None):
+        if vod_id is not None:
+            self.db.record_processing(vod_id, "audio_highlight_analysis", "failed", message)
         self.statusBar().clearMessage()
         QMessageBox.warning(self, "Highlight analysis failed", message)
 
