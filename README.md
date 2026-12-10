@@ -37,7 +37,7 @@ Select a local recording in VOD Library and choose **Find highlights**. VODRIFT 
 Install optional speech recognition with `pip install -r requirements-optional-ai.txt`. The model downloads on first use when explicitly enabled; it is not required to launch VODRIFT.
 
 ## Vertical editing and publishing queue
-Use **Create vertical TikTok clip** from the VOD Library to render a 9:16 crop. The editor engine can burn SRT captions when transcript segments are supplied. The Publishing page lets you choose two rendered MP4s, set an IANA timezone and two daily times, then queue them. Every new queue item starts as `pending_approval`; the user must approve each clip before it can enter the TikTok publishing client.
+Use **Create vertical TikTok clip** from the VOD Library to render a 9:16 crop, or **Auto-create 2 daily clips** to analyze a local VOD, rank two audio-led candidates, render them and place them into today's approval queue. The editor engine can burn SRT captions when transcript segments are supplied. The Publishing page lets you choose two rendered MP4s, set an IANA timezone and two daily times, then queue them. Every new queue item starts as `pending_approval`; the user must approve each clip before it can enter the TikTok publishing client.
 
 The TikTok client implements the Content Posting API direct-post upload/status flow. It requires an authorized access token with the approved `video.publish` scope. TikTok requires creator-info privacy options to be queried and respected; unaudited developer clients are restricted to private visibility. VODRIFT does not embed developer secrets. A complete in-app TikTok OAuth authorization flow and unattended background scheduler are still outstanding.
 
