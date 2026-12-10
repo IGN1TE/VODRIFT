@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from datetime import date, time
 from pathlib import Path
+from typing import Callable
 from app.engine.highlights import analyze_audio, transcribe_optional, HighlightError
 from app.editor.vertical import render_vertical_clip, EditError
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
@@ -20,7 +21,8 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
                             first_post: time = time(12, 0),
                             second_post: time = time(18, 0),
                             use_speech: bool = False,
-                            clip_seconds: float = 30.0) -> list[dict]:
+                            clip_seconds: float = 30.0,
+                            on_progress: Callable[[float, str], None] | None = None) -> list[dict]:
     """Create two best-effort vertical clips and queue them pending human approval.
 
     Source files are never changed. If fewer than two candidates exist, nothing is
@@ -29,9 +31,15 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
     source, output_directory = Path(source), Path(output_directory)
     if not source.is_file():
         raise PipelineError("The source VOD file does not exist.")
+    if on_progress:
+        on_progress(5, "Analyzing VOD audio")
     try:
         candidates = analyze_audio(source, clip_seconds=clip_seconds, max_results=20)
+        if on_progress:
+            on_progress(25, "Audio analysis complete")
         segments = transcribe_optional(source, max_seconds=1800) if use_speech else []
+        if on_progress and use_speech:
+            on_progress(40, "Speech context ready")
     except (HighlightError, OSError, ValueError) as exc:
         raise PipelineError(str(exc)) from exc
     if segments:
@@ -53,6 +61,8 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
     captions: list[str] = []
     created = []
     for index, candidate in enumerate(chosen, 1):
+        if on_progress:
+            on_progress(40 + (index - 1) * 25, f"Rendering clip {index} of {len(chosen)}")
         destination = output_directory / f"{safe}_vertical_{day.isoformat()}_{index}.mp4"
         clip_captions = []
         if segments:
@@ -78,7 +88,11 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
             "end_seconds": candidate.end_seconds, "score": candidate.score,
             "reason": candidate.reason, "caption_segments": len(clip_captions),
         })
+        if on_progress:
+            on_progress(40 + index * 25, f"Rendered clip {index} of {len(chosen)}")
     try:
+        if on_progress:
+            on_progress(95, "Adding clips to approval queue")
         ids = schedule_two_daily(queue, videos, day, timezone,
                                  first_post, second_post, captions)
     except QueueError as exc:
@@ -86,4 +100,6 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
     for item, queue_id in zip(created, ids):
         item["queue_id"] = queue_id
         item["approval_required"] = True
+    if on_progress:
+        on_progress(100, "Clips queued for human approval")
     return created
