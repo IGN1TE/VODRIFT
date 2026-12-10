@@ -22,11 +22,11 @@ def _extract_audio(source: Path, destination: Path, max_seconds: int | None = No
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise HighlightError("FFmpeg is required for audio analysis. Install it and add it to PATH.")
-    result = subprocess.run(
-        [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(destination)],
-        capture_output=True, text=True, timeout=3600, check=False,
-    )
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source)]
+    if max_seconds is not None:
+        command += ["-t", str(max(1, int(max_seconds)))]
+    command += ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(destination)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=3600, check=False)
     if result.returncode != 0 or not destination.exists():
         raise HighlightError((result.stderr or "Could not extract audio from this recording.")[-1200:])
 
@@ -110,7 +110,7 @@ def transcribe_optional(source: Path, *, model_size: str = "tiny", max_seconds: 
     if not ffmpeg: raise HighlightError("FFmpeg is required for speech recognition.")
     with tempfile.TemporaryDirectory(prefix="vodrift-whisper-") as folder:
         audio = Path(folder) / "speech.wav"
-        _extract_audio(Path(source), audio)
+        _extract_audio(Path(source), audio, max_seconds=max_seconds)
         model = WhisperModel(model_size, device="cpu", compute_type="int8")
         segments, _ = model.transcribe(str(audio), vad_filter=True)
         output = []
