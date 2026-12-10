@@ -8,7 +8,7 @@ class HighlightTests(unittest.TestCase):
             path=Path(folder)/"silent.wav"
             with wave.open(str(path),"wb") as out:
                 out.setnchannels(1); out.setsampwidth(2); out.setframerate(16000)
-                out.writeframes(b"\x00\x00"*32000)
+                out.writeframes(bytes(64000))
             windows=_rms_windows(path)
             self.assertEqual(len(windows),1)
             self.assertEqual(windows[0][1],0.0)
