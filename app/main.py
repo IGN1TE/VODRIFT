@@ -121,8 +121,12 @@ class MainWindow(QMainWindow):
         self.auth_timer = QTimer(self)
         self.auth_timer.setInterval(500)
         self.auth_timer.timeout.connect(self._poll_twitch_auth)
+        self.job_refresh_timer = QTimer(self)
+        self.job_refresh_timer.setInterval(1500)
+        self.job_refresh_timer.timeout.connect(self.refresh_job_table)
         self.show_page(0)
         self.job_worker.start()
+        self.job_refresh_timer.start()
 
     def _build_shell(self):
         root = QWidget(); root.setObjectName("root")
@@ -203,6 +207,35 @@ class MainWindow(QMainWindow):
         layout.addWidget(hero)
         note=QLabel("Twitch connection uses OAuth with PKCE. VOD discovery imports Twitch metadata; Twitch does not provide a general VOD-download endpoint through Helix, so video files must be available locally before clipping.")
         note.setObjectName("muted"); note.setWordWrap(True); layout.addWidget(note)
+        jobs_panel = panel()
+        jobs_box = QVBoxLayout(jobs_panel)
+        jobs_box.setContentsMargins(16, 14, 16, 14)
+        jobs_title = QLabel("Background jobs")
+        jobs_title.setStyleSheet("font-size:16px;font-weight:750;color:#f5edff;")
+        jobs_box.addWidget(jobs_title)
+        self.job_table = QTableWidget(0, 5)
+        self.job_table.setHorizontalHeaderLabels(["ID", "Task", "Status", "Progress", "Details"])
+        self.job_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.job_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        for col in (0, 2, 3): self.job_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.job_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.job_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.job_table.setMaximumHeight(190)
+        jobs_box.addWidget(self.job_table)
+        job_actions = QHBoxLayout()
+        pause_job = QPushButton("Pause queued"); pause_job.clicked.connect(self.pause_selected_job)
+        resume_job = QPushButton("Resume"); resume_job.clicked.connect(self.resume_selected_job)
+        cancel_job = QPushButton("Cancel"); cancel_job.clicked.connect(self.cancel_selected_job)
+        retry_job = QPushButton("Retry failed"); retry_job.clicked.connect(self.retry_selected_job)
+        refresh_jobs = QPushButton("Refresh"); refresh_jobs.clicked.connect(self.refresh_job_table)
+        for button in (pause_job, resume_job, cancel_job, retry_job, refresh_jobs): job_actions.addWidget(button)
+        job_actions.addStretch(1)
+        jobs_box.addLayout(job_actions)
+        self.job_status = QLabel("Jobs run locally. Running renders finish or recover after restart.")
+        self.job_status.setObjectName("muted")
+        jobs_box.addWidget(self.job_status)
+        layout.addWidget(jobs_panel)
+        self.refresh_job_table()
         layout.addStretch(1)
         return page
 
@@ -562,7 +595,75 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage(f"Daily clip job #{job_id} queued. Processing in the background…")
 
+    def _selected_job_id(self):
+        if not hasattr(self, "job_table"):
+            return None
+        selected = self.job_table.selectionModel().selectedRows()
+        if not selected:
+            return None
+        cell = self.job_table.item(selected[0].row(), 0)
+        return int(cell.data(Qt.ItemDataRole.UserRole)) if cell else None
+
+    def refresh_job_table(self):
+        if not hasattr(self, "job_table"):
+            return
+        rows = self.job_queue.list_jobs()
+        self.job_table.setRowCount(min(len(rows), 100))
+        active = 0
+        for index, item in enumerate(rows[:100]):
+            if item["status"] in {"queued", "running", "paused"}:
+                active += 1
+            values = [str(item["id"]), item["kind"], item["status"],
+                      f'{item["progress"]:.0f}%', item.get("message", "")]
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(str(value))
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, item["id"])
+                self.job_table.setItem(index, column, cell)
+        self.job_status.setText(f"{active} active/paused job(s) · {len(rows)} total · newest 100 shown.")
+
+    def pause_selected_job(self):
+        job_id = self._selected_job_id()
+        if job_id is None:
+            return
+        try:
+            self.job_queue.pause_queued(job_id)
+            self.refresh_job_table()
+        except JobError as exc:
+            QMessageBox.information(self, "Cannot pause job", str(exc) + " Running renders are not interrupted mid-FFmpeg operation.")
+
+    def resume_selected_job(self):
+        job_id = self._selected_job_id()
+        if job_id is None:
+            return
+        try:
+            self.job_queue.resume(job_id)
+            self.refresh_job_table()
+        except JobError as exc:
+            QMessageBox.information(self, "Cannot resume job", str(exc))
+
+    def cancel_selected_job(self):
+        job_id = self._selected_job_id()
+        if job_id is None:
+            return
+        try:
+            self.job_queue.cancel(job_id)
+            self.refresh_job_table()
+        except JobError as exc:
+            QMessageBox.information(self, "Cannot cancel job", str(exc) + " Running jobs are allowed to reach a safe checkpoint.")
+
+    def retry_selected_job(self):
+        job_id = self._selected_job_id()
+        if job_id is None:
+            return
+        try:
+            self.job_queue.retry(job_id)
+            self.refresh_job_table()
+        except JobError as exc:
+            QMessageBox.information(self, "Cannot retry job", str(exc))
+
     def _on_job_event(self, event: str, payload: dict):
+        self.refresh_job_table()
         if event == "started":
             self.statusBar().showMessage(f"Running background job #{payload.get('id', '?')}…")
         elif event == "completed":
