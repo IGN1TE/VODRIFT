@@ -133,6 +133,55 @@ class JobQueue:
             if cur.rowcount != 1:
                 raise JobError("Only queued or paused jobs can be cancelled safely.")
 
+    def claim_next(self, kinds: tuple[str, ...] | None = None) -> dict[str, Any] | None:
+        """Atomically claim the oldest queued job; safe across competing workers."""
+        with self._connect() as db:
+            if kinds:
+                placeholders = ",".join("?" for _ in kinds)
+                row = db.execute(
+                    f"SELECT id FROM jobs WHERE status='queued' AND kind IN ({placeholders}) ORDER BY created_at,id LIMIT 1",
+                    kinds,
+                ).fetchone()
+            else:
+                row = db.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1").fetchone()
+            if row is None:
+                return None
+            job_id = int(row["id"])
+            cur = db.execute(
+                """UPDATE jobs SET status='running',attempts=attempts+1,
+                   updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='queued'""", (job_id,)
+            )
+            if cur.rowcount != 1:
+                return None
+            item = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            result = dict(item)
+            result["payload"] = json.loads(result.pop("payload_json"))
+            return result
+
+    def checkpoint(self, job_id: int, name: str, data: dict[str, Any] | None = None) -> None:
+        """Persist a named safe-resume checkpoint without changing job status."""
+        if not name.strip():
+            raise JobError("Checkpoint name is required.")
+        payload = {"name": name.strip(), "data": data or {}}
+        with self._connect() as db:
+            cur = db.execute(
+                """UPDATE jobs SET message=?,updated_at=CURRENT_TIMESTAMP
+                   WHERE id=? AND status='running'""",
+                ("checkpoint:" + json.dumps(payload, separators=(",", ":"))[:900], job_id),
+            )
+            if cur.rowcount != 1:
+                raise JobError("Only a running job can save a checkpoint.")
+
+    def retry(self, job_id: int) -> None:
+        """Requeue a failed job while retaining attempts and its last error message."""
+        with self._connect() as db:
+            cur = db.execute(
+                """UPDATE jobs SET status='queued',progress=0,updated_at=CURRENT_TIMESTAMP
+                   WHERE id=? AND status='failed'""", (job_id,)
+            )
+            if cur.rowcount != 1:
+                raise JobError("Only a failed job can be retried.")
+
     def recover_interrupted(self) -> int:
         """Return interrupted running jobs to the queue after an application crash."""
         with self._connect() as db:
