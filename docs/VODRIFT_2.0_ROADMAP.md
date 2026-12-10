@@ -179,3 +179,10 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Added mocked tests for successful export command flow and failure cleanup. Real media/FFmpeg codec compatibility and UI/job integration remain to be smoke-tested.
 
 - Extended the FFmpeg backend tests to exercise completed-segment CSV ingestion, buffer indexing, segment callbacks and recent-moment pinning without requiring a real capture device.
+
+
+### December 10, 2026 — end-to-end clip batch reliability
+- Hardened the daily VOD-to-clip batch so it never overwrites an existing clip file: colliding names receive a numbered suffix.
+- A render is accepted only when it produces a non-empty file. If a later render fails, earlier outputs from that incomplete batch are removed rather than left looking like a completed batch.
+- If the approval-queue scheduling step fails, newly rendered but unqueued files are removed. Original VODs and pre-existing clip files remain untouched.
+- Added tests for collision handling, empty renderer output, mid-batch failure cleanup and queue-failure cleanup. This improves pipeline safety; it does not yet establish gameplay-model quality, platform posting or full desktop workflow completion.
