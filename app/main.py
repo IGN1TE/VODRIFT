@@ -192,13 +192,15 @@ class MainWindow(QMainWindow):
         tools=QHBoxLayout()
         self.search=QLineEdit(); self.search.setPlaceholderText("Search titles or file paths…"); self.search.textChanged.connect(self.refresh_library)
         add=QPushButton("＋ Import videos"); add.setObjectName("primary"); add.clicked.connect(self.import_videos)
+        add_folder=QPushButton("Import folder"); add_folder.clicked.connect(self.import_folder)
+        history=QPushButton("Processing history"); history.clicked.connect(self.show_processing_history)
         open_btn=QPushButton("Open"); open_btn.clicked.connect(self.open_selected)
         clip=QPushButton("Create clip"); clip.clicked.connect(self.create_clip_from_selection)
         vertical=QPushButton("Create vertical TikTok clip"); vertical.clicked.connect(self.create_vertical_clip_from_selection)
         analyze=QPushButton("Find highlights"); analyze.clicked.connect(self.analyze_selected_vod)
         batch=QPushButton("Auto-create 2 daily clips"); batch.clicked.connect(self.create_daily_batch_selected)
         remove=QPushButton("Remove entry"); remove.clicked.connect(self.remove_selected)
-        for w in (self.search,add,open_btn,clip,vertical,analyze,batch,remove): tools.addWidget(w,1 if w is self.search else 0)
+        for w in (self.search,add,add_folder,history,open_btn,clip,vertical,analyze,batch,remove): tools.addWidget(w,1 if w is self.search else 0)
         layout.addLayout(tools)
         self.table=QTableWidget(0,5); self.table.setHorizontalHeaderLabels(["Title","Source","Duration","Size","Location"])
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -413,6 +415,30 @@ class MainWindow(QMainWindow):
                 if j==0:cell.setData(Qt.ItemDataRole.UserRole,item["id"])
                 self.table.setItem(i,j,cell)
         self.library_status.setText(f"{len(rows)} recording(s) — Twitch entries are references; local files are required for clipping.")
+
+    def import_folder(self):
+        folder=QFileDialog.getExistingDirectory(self,"Choose recording folder",str(Path.home()/ "Videos"))
+        if not folder:return
+        from app.services.importer import import_folder as import_recording_folder
+        try:
+            ids=import_recording_folder(self.db,Path(folder),recursive=True)
+            self.refresh_library(); self.refresh_overview()
+            QMessageBox.information(self,"Folder scan complete",
+                f"Found {len(ids)} supported recording file(s). Existing files were updated rather than duplicated. Originals were left untouched.")
+        except (OSError,ValueError) as exc:
+            QMessageBox.warning(self,"Folder import failed",str(exc))
+
+    def show_processing_history(self):
+        vod=self._selected_vod()
+        if not vod:
+            QMessageBox.information(self,"Select a VOD","Choose a recording first.")
+            return
+        history=self.db.list_processing_history(vod["id"])
+        if not history:
+            QMessageBox.information(self,"Processing history","No processing history has been recorded for this VOD yet.")
+            return
+        lines=[f'{item["started_at"]} · {item["operation"]} · {item["status"]} · {item["details"]}' for item in history]
+        QMessageBox.information(self,"Processing history","\n".join(lines[:30]))
 
     def import_videos(self):
         paths,_=QFileDialog.getOpenFileNames(self,"Import recordings",str(Path.home()),"Video files ("+" ".join("*"+x for x in sorted(VIDEO_SUFFIXES))+")")
