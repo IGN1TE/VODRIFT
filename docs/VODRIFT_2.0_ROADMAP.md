@@ -141,3 +141,12 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Added `app/services/edit_recipes.py`: creator-scoped declarative edit recipes, named variant groups, per-variant recipes/output paths/status, and creator ownership checks.
 - Added tests for recipe upserts, variant persistence, creator isolation and invalid settings/statuses.
 - These are service/pipeline foundations. The desktop facecam editor, actual render-variant UI, model-backed gameplay inference and measured classifier quality remain outstanding.
+
+
+### December 10, 2026 — creator learning and adaptive editing
+- Added `CreatorLearningService`: explicit accepted/rejected feedback can produce bounded per-signal weight proposals after a configurable minimum sample count. Recommendations are not applied automatically; a separate explicit apply call persists them to the creator profile.
+- Feedback is scoped to the requested creator and ignores unsupported signal labels. This is transparent preference adjustment, not private-media model training.
+- Added `suggest_adaptive_recipe`: proposes optional 9:16 editing choices from overlapping detector evidence and creator defaults. Explicit creator overrides win; invalid layout/crop/zoom/caption settings are rejected.
+- The daily clip pipeline now attaches each clip's adaptive recipe and detector availability/error status to its result record.
+- Added unit tests for learning thresholds, bounded proposals, explicit application, creator isolation, adaptive evidence suggestions, manual overrides and pipeline integration.
+- CI from the preceding detector/pipeline batch exposed a missing `detector_status` result field. The field is now included alongside the adaptive recipe and the integration test asserts both. The earlier run was not a pass; the corrected exact-head run must be checked before claiming validation.
