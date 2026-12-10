@@ -1,14 +1,23 @@
 # Clip Studio
 
-Clip Studio creates a new MP4 from a local VOD using FFmpeg. It does not overwrite or modify the source recording.
+Clip Studio creates new MP4 files from local VODs using FFmpeg. Source recordings are never overwritten or modified.
 
 ## Requirements
-Install FFmpeg and ensure ffmpeg.exe is available on PATH. Verify in PowerShell with ffmpeg -version.
+Install FFmpeg and ensure `ffmpeg.exe` is available on PATH. Verify in PowerShell with `ffmpeg -version`.
 
-## Create a clip
-1. Import a local recording or select a local VOD already in the library.
-2. Select the VOD and choose Create clip.
+## Standard clip
+1. Import a local recording or select a local VOD in the library.
+2. Choose **Create clip**.
 3. Enter the start offset and clip length in seconds.
 4. VODRIFT renders an H.264/AAC MP4 into the configured output folder.
 
-The current engine is a basic trim workflow. Automatic highlight detection, vertical reframing, captions, effects and a timeline editor are future milestones.
+## Vertical short-form clip
+Choose **Create vertical TikTok clip** in the VOD Library, then enter the start and duration. The renderer scales and center-crops to 1080×1920 (9:16), encodes H.264/AAC and preserves the source.
+
+## Captions
+The editor module accepts timestamped transcript segments and writes an SRT file for FFmpeg subtitle burn-in. This is available to the pipeline/API layer; the desktop UI does not yet automatically transcribe and caption each clip.
+
+## Current limitations
+- Center crop only; no facecam detection or smart subject tracking yet.
+- No timeline editor, effect presets or automatic zooms yet.
+- Optional speech-to-text can provide transcript segments, but caption generation is not yet fully wired into the desktop workflow.
