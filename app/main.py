@@ -1,19 +1,22 @@
-"""VODRIFT Studio desktop application — Phase 1."""
+"""VODRIFT Studio — Twitch VOD library and local clipping foundation."""
 from __future__ import annotations
-import sys
+import re, sys, webbrowser
 from pathlib import Path
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QComboBox, QStackedWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView,
-    QFormLayout,
+    QFormLayout, QInputDialog,
 )
 from app.config import load_settings, save_settings
 from app.hardware import detect_hardware, recommended_profile
 from app.services.database import Database
 from app.services.media import VIDEO_SUFFIXES, probe_duration
+from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
+from app.integrations.twitch.client import TwitchClient
+from app.engine.clipping import render_clip, ClipError, ffmpeg_available
 from app.ui.theme import APP_STYLE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,7 +24,6 @@ ROOT = Path(__file__).resolve().parent.parent
 def panel() -> QFrame:
     frame = QFrame()
     frame.setObjectName("panel")
-    frame.setFrameShape(QFrame.Shape.StyledPanel)
     return frame
 
 def heading(text: str) -> QLabel:
@@ -30,331 +32,387 @@ def heading(text: str) -> QLabel:
     return label
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self):
         super().__init__()
         self.setWindowTitle("VODRIFT Studio")
-        self.setMinimumSize(980, 650)
+        self.setMinimumSize(1080, 700)
         icon = ROOT / "assets" / "icons" / "vodrift.svg"
         if icon.exists(): self.setWindowIcon(QIcon(str(icon)))
         self.db = Database()
         self.settings = load_settings()
         self.hardware = detect_hardware()
-        self.profile = recommended_profile(self.hardware)
+        self.twitch_auth: TwitchAuth | None = None
+        self.twitch_vods: list[dict] = []
         self.stack = QStackedWidget()
-        self.nav_buttons: dict[str, QPushButton] = {}
+        self.nav_buttons: list[QPushButton] = []
         self._build_shell()
         self._build_pages()
         self.setStyleSheet(APP_STYLE)
+        self.auth_timer = QTimer(self)
+        self.auth_timer.setInterval(500)
+        self.auth_timer.timeout.connect(self._poll_twitch_auth)
         self.show_page(0)
 
-    def _build_shell(self) -> None:
-        root = QWidget()
-        root.setObjectName("root")
-        outer = QHBoxLayout(root)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        sidebar = QFrame()
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(220)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(17, 24, 17, 18)
-        brand = QLabel("VODRIFT")
-        brand.setObjectName("brand")
-        tagline = QLabel("YOUR STREAM. IN MOTION.")
-        tagline.setObjectName("tagline")
-        side.addWidget(brand)
-        side.addWidget(tagline)
-        side.addSpacing(30)
-        for index, (name, label) in enumerate([
-            ("Overview", "⌂   Overview"), ("VOD Library", "▤   VOD Library"),
-            ("Hardware", "◈   Hardware"), ("Settings", "⚙   Settings"),
-        ]):
-            button = QPushButton(label)
-            button.setObjectName("nav")
-            button.setCheckable(True)
+    def _build_shell(self):
+        root = QWidget(); root.setObjectName("root")
+        outer = QHBoxLayout(root); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
+        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(225)
+        side = QVBoxLayout(sidebar); side.setContentsMargins(17,24,17,18)
+        brand = QLabel("VODRIFT"); brand.setObjectName("brand")
+        tagline = QLabel("YOUR STREAM. IN MOTION."); tagline.setObjectName("tagline")
+        side.addWidget(brand); side.addWidget(tagline); side.addSpacing(28)
+        nav_items = [("Overview","⌂   Overview"),("VOD Library","▤   VOD Library"),
+                     ("Twitch","◉   Twitch"),("Clip Studio","✂   Clip Studio"),
+                     ("Hardware","◈   Hardware"),("Settings","⚙   Settings")]
+        for index, (name, label) in enumerate(nav_items):
+            button = QPushButton(label); button.setObjectName("nav"); button.setCheckable(True)
             button.clicked.connect(lambda checked=False, i=index: self.show_page(i))
-            self.nav_buttons[name] = button
-            side.addWidget(button)
+            self.nav_buttons.append(button); side.addWidget(button)
         side.addStretch(1)
-        foot = QLabel("PHASE 1  •  LOCAL STUDIO")
-        foot.setObjectName("muted")
-        side.addWidget(foot)
-        outer.addWidget(sidebar)
-        outer.addWidget(self.stack, 1)
+        foot = QLabel("LOCAL-FIRST CREATOR STUDIO"); foot.setObjectName("muted"); side.addWidget(foot)
+        outer.addWidget(sidebar); outer.addWidget(self.stack,1)
         self.setCentralWidget(root)
 
-    def _build_pages(self) -> None:
+    def _build_pages(self):
         self.stack.addWidget(self._overview_page())
         self.stack.addWidget(self._library_page())
+        self.stack.addWidget(self._twitch_page())
+        self.stack.addWidget(self._clips_page())
         self.stack.addWidget(self._hardware_page())
         self.stack.addWidget(self._settings_page())
 
-    def show_page(self, index: int) -> None:
+    def show_page(self,index):
         self.stack.setCurrentIndex(index)
-        for i, button in enumerate(self.nav_buttons.values()):
-            button.setChecked(i == index)
-        if index == 0: self.refresh_overview()
-        if index == 1: self.refresh_library()
-        if index == 2: self.refresh_hardware()
+        for i, button in enumerate(self.nav_buttons): button.setChecked(i==index)
+        if index==0: self.refresh_overview()
+        elif index==1: self.refresh_library()
+        elif index==2: self.refresh_twitch_status()
+        elif index==4: self.refresh_hardware()
+        elif index==3: self.refresh_clip_library()
 
-    def _page(self, title: str, subtitle: str = "") -> tuple[QWidget, QVBoxLayout]:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(30, 27, 30, 28)
-        layout.setSpacing(16)
+    def _page(self,title,subtitle=""):
+        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(30,27,30,28); layout.setSpacing(16)
         layout.addWidget(heading(title))
         if subtitle:
-            sub = QLabel(subtitle)
-            sub.setObjectName("muted")
-            layout.addWidget(sub)
-        return page, layout
+            sub=QLabel(subtitle); sub.setObjectName("muted"); sub.setWordWrap(True); layout.addWidget(sub)
+        return page,layout
 
-    def _overview_page(self) -> QWidget:
-        page, layout = self._page("Welcome back.", "Your creator workspace. Import a recording to get started.")
-        cards = QHBoxLayout()
-        self.stat_vods = self._stat_card("VODs in library", "0")
-        self.stat_profile = self._stat_card("Processing profile", self.settings.get("profile", "Auto"))
-        self.stat_gpu = self._stat_card("GPU detected", "Checking…")
-        for card in (self.stat_vods, self.stat_profile, self.stat_gpu): cards.addWidget(card)
-        layout.addLayout(cards)
-        hero = panel()
-        hero_layout = QVBoxLayout(hero)
-        hero_layout.setContentsMargins(22, 20, 22, 20)
-        hero_title = QLabel("Turn long streams into moments worth sharing.")
-        hero_title.setStyleSheet("font-size: 20px; font-weight: 700;")
-        hero_copy = QLabel("Your local VOD library is ready. Twitch importing, AI highlight detection and clip editing arrive in later milestones.")
-        hero_copy.setObjectName("muted")
-        hero_copy.setWordWrap(True)
-        import_button = QPushButton("＋  Import videos")
-        import_button.setObjectName("primary")
-        import_button.clicked.connect(self.import_videos)
-        browse_button = QPushButton("Open VOD library")
-        browse_button.clicked.connect(lambda: self.show_page(1))
-        actions = QHBoxLayout()
-        actions.addWidget(import_button)
-        actions.addWidget(browse_button)
-        actions.addStretch(1)
-        hero_layout.addWidget(hero_title)
-        hero_layout.addWidget(hero_copy)
-        hero_layout.addSpacing(8)
-        hero_layout.addLayout(actions)
-        layout.addWidget(hero)
-        recent = panel()
-        recent_layout = QVBoxLayout(recent)
-        recent_layout.setContentsMargins(18, 15, 18, 15)
-        recent_layout.addWidget(QLabel("Getting started"))
-        for line in ["01  Import local recordings into your library",
-                     "02  Review your hardware profile and output folder",
-                     "03  Keep original VOD files safe — VODRIFT only stores their paths and metadata"]:
-            item = QLabel(line)
-            item.setObjectName("muted")
-            recent_layout.addWidget(item)
-        layout.addWidget(recent)
-        layout.addStretch(1)
-        return page
-
-    def _stat_card(self, title: str, value: str) -> QFrame:
-        card = panel()
-        box = QVBoxLayout(card)
-        box.setContentsMargins(16, 14, 16, 14)
-        label = QLabel(title)
-        label.setObjectName("muted")
-        value_label = QLabel(value)
-        value_label.setStyleSheet("font-size: 21px; font-weight: 750; color: #d5aaff;")
-        box.addWidget(label)
-        box.addWidget(value_label)
-        card.value_label = value_label
+    def _stat_card(self,title,value):
+        card=panel(); box=QVBoxLayout(card); box.setContentsMargins(16,14,16,14)
+        label=QLabel(title); label.setObjectName("muted")
+        val=QLabel(value); val.setStyleSheet("font-size:21px;font-weight:750;color:#d5aaff;")
+        box.addWidget(label); box.addWidget(val); card.value_label=val
         return card
 
-    def _library_page(self) -> QWidget:
-        page, layout = self._page("VOD Library", "Manage your local stream recordings. Source files are never moved or deleted.")
-        tools = QHBoxLayout()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search titles or file paths…")
-        self.search.textChanged.connect(self.refresh_library)
-        add = QPushButton("＋  Import videos")
-        add.setObjectName("primary")
-        add.clicked.connect(self.import_videos)
-        remove = QPushButton("Remove from library")
-        remove.clicked.connect(self.remove_selected)
-        open_file = QPushButton("Open video")
-        open_file.clicked.connect(self.open_selected)
-        tools.addWidget(self.search, 1)
-        tools.addWidget(add)
-        tools.addWidget(open_file)
-        tools.addWidget(remove)
+    def _overview_page(self):
+        page,layout=self._page("Welcome back.","Your stream, your clips, your studio.")
+        cards=QHBoxLayout()
+        self.stat_vods=self._stat_card("VODs in library","0")
+        self.stat_profile=self._stat_card("Processing profile",self.settings.get("profile","Auto"))
+        self.stat_gpu=self._stat_card("GPU detected","Checking…")
+        self.stat_twitch=self._stat_card("Twitch","Not connected")
+        for card in (self.stat_vods,self.stat_profile,self.stat_gpu,self.stat_twitch): cards.addWidget(card)
+        layout.addLayout(cards)
+        hero=panel(); box=QVBoxLayout(hero); box.setContentsMargins(24,22,24,22)
+        title=QLabel("Find the moments. Make them move.")
+        title.setStyleSheet("font-size:23px;font-weight:800;color:#f5edff;")
+        copy=QLabel("Bring in Twitch archives or local recordings, then cut a clip without changing your original VOD.")
+        copy.setObjectName("muted"); copy.setWordWrap(True)
+        row=QHBoxLayout()
+        imp=QPushButton("＋  Import local videos"); imp.setObjectName("primary"); imp.clicked.connect(self.import_videos)
+        twitch=QPushButton("Connect Twitch"); twitch.clicked.connect(lambda:self.show_page(2))
+        clips=QPushButton("Open Clip Studio"); clips.clicked.connect(lambda:self.show_page(3))
+        row.addWidget(imp); row.addWidget(twitch); row.addWidget(clips); row.addStretch(1)
+        box.addWidget(title); box.addWidget(copy); box.addSpacing(8); box.addLayout(row)
+        layout.addWidget(hero)
+        note=QLabel("Twitch connection uses OAuth with PKCE. VOD discovery imports Twitch metadata; Twitch does not provide a general VOD-download endpoint through Helix, so video files must be available locally before clipping.")
+        note.setObjectName("muted"); note.setWordWrap(True); layout.addWidget(note)
+        layout.addStretch(1)
+        return page
+
+    def _library_page(self):
+        page,layout=self._page("VOD Library","Local recordings and saved Twitch VOD references in one place.")
+        tools=QHBoxLayout()
+        self.search=QLineEdit(); self.search.setPlaceholderText("Search titles or file paths…"); self.search.textChanged.connect(self.refresh_library)
+        add=QPushButton("＋ Import videos"); add.setObjectName("primary"); add.clicked.connect(self.import_videos)
+        open_btn=QPushButton("Open"); open_btn.clicked.connect(self.open_selected)
+        clip=QPushButton("Create clip"); clip.clicked.connect(self.create_clip_from_selection)
+        remove=QPushButton("Remove entry"); remove.clicked.connect(self.remove_selected)
+        for w in (self.search,add,open_btn,clip,remove): tools.addWidget(w,1 if w is self.search else 0)
         layout.addLayout(tools)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Title", "Duration", "File size", "Location"])
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table=QTableWidget(0,5); self.table.setHorizontalHeaderLabels(["Title","Source","Duration","Size","Location"])
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 1)
-        self.library_status = QLabel("")
-        self.library_status.setObjectName("muted")
-        layout.addWidget(self.library_status)
-        self.refresh_library()
-        return page
+        for col in range(4): self.table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(4,QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table,1)
+        self.library_status=QLabel(""); self.library_status.setObjectName("muted"); layout.addWidget(self.library_status)
+        self.refresh_library(); return page
 
-    def _hardware_page(self) -> QWidget:
-        page, layout = self._page("Hardware", "VODRIFT adapts its workload to the PC it is running on.")
-        self.hardware_panel = panel()
-        self.hardware_layout = QFormLayout(self.hardware_panel)
-        self.hardware_layout.setContentsMargins(20, 20, 20, 20)
-        layout.addWidget(self.hardware_panel)
-        refresh = QPushButton("Refresh hardware detection")
-        refresh.clicked.connect(self.refresh_hardware)
-        layout.addWidget(refresh, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addStretch(1)
-        self.refresh_hardware()
-        return page
+    def _twitch_page(self):
+        page,layout=self._page("Twitch","Connect your broadcaster account and discover your archived VODs.")
+        card=panel(); form=QFormLayout(card); form.setContentsMargins(18,16,18,16)
+        self.twitch_client_id=QLineEdit(self.settings.get("twitch_client_id",""))
+        self.twitch_client_id.setPlaceholderText("Twitch Developer Client ID")
+        form.addRow("Client ID",self.twitch_client_id)
+        actions=QHBoxLayout()
+        self.twitch_connect=QPushButton("Connect Twitch"); self.twitch_connect.setObjectName("primary"); self.twitch_connect.clicked.connect(self.connect_twitch)
+        self.twitch_disconnect=QPushButton("Disconnect"); self.twitch_disconnect.clicked.connect(self.disconnect_twitch)
+        refresh=QPushButton("Refresh VODs"); refresh.clicked.connect(self.fetch_twitch_vods)
+        actions.addWidget(self.twitch_connect); actions.addWidget(self.twitch_disconnect); actions.addWidget(refresh); actions.addStretch(1)
+        layout.addWidget(card); layout.addLayout(actions)
+        self.twitch_status=QLabel("Not connected"); self.twitch_status.setObjectName("muted"); layout.addWidget(self.twitch_status)
+        self.twitch_table=QTableWidget(0,4); self.twitch_table.setHorizontalHeaderLabels(["Title","Created","Duration","Views"])
+        self.twitch_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.twitch_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.twitch_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        for col in (1,2,3): self.twitch_table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self.twitch_table,1)
+        bottom=QHBoxLayout()
+        add=QPushButton("Add selected VODs to library"); add.setObjectName("primary"); add.clicked.connect(self.add_selected_twitch_vods)
+        open_btn=QPushButton("Open selected on Twitch"); open_btn.clicked.connect(self.open_selected_twitch)
+        bottom.addWidget(add); bottom.addWidget(open_btn); bottom.addStretch(1); layout.addLayout(bottom)
+        hint=QLabel("Setup: create a Twitch Developer app as a Public client, add http://localhost:17563 as its OAuth redirect URL, then paste its Client ID above. VODRIFT uses PKCE and Windows Credential Manager via keyring.")
+        hint.setObjectName("muted"); hint.setWordWrap(True); layout.addWidget(hint)
+        self.refresh_twitch_status(); return page
 
-    def _settings_page(self) -> QWidget:
-        page, layout = self._page("Settings", "Choose how VODRIFT behaves on this computer.")
-        card = panel()
-        form = QFormLayout(card)
-        form.setContentsMargins(20, 20, 20, 20)
-        self.profile_combo = QComboBox()
-        self.profile_combo.addItems(["Auto", "Lite", "Balanced", "Performance"])
-        self.profile_combo.setCurrentText(self.settings.get("profile", "Auto"))
-        self.output_edit = QLineEdit(self.settings.get("output_directory", ""))
-        choose = QPushButton("Browse…")
-        choose.clicked.connect(self.choose_output)
-        output_row = QHBoxLayout()
-        output_row.addWidget(self.output_edit, 1)
-        output_row.addWidget(choose)
-        output_widget = QWidget()
-        output_widget.setLayout(output_row)
-        form.addRow("Processing profile", self.profile_combo)
-        form.addRow("Clip output folder", output_widget)
-        save = QPushButton("Save settings")
-        save.setObjectName("primary")
-        save.clicked.connect(self.save_preferences)
+    def _clips_page(self):
+        page,layout=self._page("Clip Studio","Create a trimmed MP4 from any local VOD. Original recordings are never changed.")
+        card=panel(); box=QVBoxLayout(card); box.setContentsMargins(20,18,20,18)
+        info=QLabel("Select a local VOD in the library and choose Create clip. Set the start time and duration to render a new MP4.")
+        info.setWordWrap(True); info.setObjectName("muted")
+        self.ffmpeg_label=QLabel("FFmpeg available" if ffmpeg_available() else "FFmpeg not found — install it and add it to PATH.")
+        self.ffmpeg_label.setStyleSheet("color:#c99cff;font-weight:700;")
+        btn=QPushButton("Go to VOD Library"); btn.clicked.connect(lambda:self.show_page(1))
+        box.addWidget(info); box.addWidget(self.ffmpeg_label); box.addWidget(btn,alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(card)
-        layout.addWidget(save, alignment=Qt.AlignmentFlag.AlignLeft)
-        note = QLabel("Lite uses conservative CPU-first settings. Balanced is the default. Performance is intended for PCs with more memory and a supported GPU.")
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        layout.addStretch(1)
+        self.clip_table=QTableWidget(0,3); self.clip_table.setHorizontalHeaderLabels(["Recent clip","Size","Location"])
+        self.clip_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
+        self.clip_table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
+        self.clip_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.clip_table,1); self.refresh_clip_library()
         return page
 
-    def refresh_overview(self) -> None:
-        self.stat_vods.value_label.setText(str(len(self.db.list_vods())))
-        self.stat_profile.value_label.setText(self.settings.get("profile", "Auto"))
-        self.stat_gpu.value_label.setText("Yes" if self.hardware.get("gpu") else "Not detected")
+    def _hardware_page(self):
+        page,layout=self._page("Hardware","Hardware-aware defaults keep VODRIFT usable on modest PCs.")
+        self.hardware_panel=panel(); self.hardware_layout=QFormLayout(self.hardware_panel); self.hardware_layout.setContentsMargins(20,20,20,20)
+        layout.addWidget(self.hardware_panel)
+        refresh=QPushButton("Refresh hardware detection"); refresh.clicked.connect(self.refresh_hardware)
+        layout.addWidget(refresh,alignment=Qt.AlignmentFlag.AlignLeft); layout.addStretch(1)
+        self.refresh_hardware(); return page
 
-    def refresh_library(self, *_args) -> None:
-        if not hasattr(self, "table"): return
-        rows = self.db.list_vods(self.search.text() if hasattr(self, "search") else "")
-        self.table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            values = [row["title"], self._duration(row.get("duration_seconds")),
-                      self._size(row.get("file_size")), row["file_path"]]
-            for column, value in enumerate(values):
-                cell = QTableWidgetItem(str(value))
-                if column == 0: cell.setData(Qt.ItemDataRole.UserRole, row["id"])
-                self.table.setItem(row_index, column, cell)
-        self.library_status.setText(f"{len(rows)} recording(s) in your library")
+    def _settings_page(self):
+        page,layout=self._page("Settings","Set your processing profile and clip destination.")
+        card=panel(); form=QFormLayout(card); form.setContentsMargins(20,20,20,20)
+        self.profile_combo=QComboBox(); self.profile_combo.addItems(["Auto","Lite","Balanced","Performance"])
+        self.profile_combo.setCurrentText(self.settings.get("profile","Auto"))
+        self.output_edit=QLineEdit(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        choose=QPushButton("Browse…"); choose.clicked.connect(self.choose_output)
+        row=QHBoxLayout(); row.addWidget(self.output_edit,1); row.addWidget(choose)
+        wrapper=QWidget(); wrapper.setLayout(row)
+        form.addRow("Processing profile",self.profile_combo); form.addRow("Clip output folder",wrapper)
+        save=QPushButton("Save settings"); save.setObjectName("primary"); save.clicked.connect(self.save_preferences)
+        layout.addWidget(card); layout.addWidget(save,alignment=Qt.AlignmentFlag.AlignLeft)
+        tip=QLabel("Lite is CPU-first and conservative. Balanced is the general default. Performance is intended for systems with more memory and a supported GPU.")
+        tip.setObjectName("muted"); tip.setWordWrap(True); layout.addWidget(tip); layout.addStretch(1)
+        return page
 
     @staticmethod
-    def _duration(value) -> str:
-        if value is None: return "—"
-        seconds = int(value)
-        return f"{seconds // 3600:02}:{(seconds % 3600) // 60:02}:{seconds % 60:02}"
+    def _duration(value):
+        if value is None:return "—"
+        seconds=int(value); return f"{seconds//3600:02}:{(seconds%3600)//60:02}:{seconds%60:02}"
 
     @staticmethod
-    def _size(value) -> str:
-        if value is None: return "—"
-        size = float(value)
-        for unit in ("B", "KB", "MB", "GB", "TB"):
-            if size < 1024 or unit == "TB": return f"{size:.1f} {unit}"
-            size /= 1024
+    def _size(value):
+        if value is None:return "—"
+        size=float(value)
+        for unit in ("B","KB","MB","GB","TB"):
+            if size<1024 or unit=="TB":return f"{size:.1f} {unit}"
+            size/=1024
         return "—"
 
-    def import_videos(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "Import recordings", str(Path.home()), "Video files (" + " ".join("*" + ext for ext in sorted(VIDEO_SUFFIXES)) + ")")
-        if not paths: return
-        added = 0
-        errors = []
-        for raw in paths:
-            path = Path(raw)
-            try:
-                duration = probe_duration(path)
-                self.db.add_vod(path.stem, path, duration)
-                added += 1
-            except (OSError, ValueError) as exc:
-                errors.append(f"{path.name}: {exc}")
-        self.refresh_library()
-        self.refresh_overview()
-        message = f"Imported or updated {added} recording(s)."
-        if errors: message += "\n\n" + "\n".join(errors[:5])
-        QMessageBox.information(self, "Import complete", message)
+    def refresh_overview(self):
+        self.stat_vods.value_label.setText(str(len(self.db.list_vods())))
+        self.stat_profile.value_label.setText(self.settings.get("profile","Auto"))
+        self.stat_gpu.value_label.setText("Yes" if self.hardware.get("gpu") else "Not detected")
+        access,_=load_tokens(); self.stat_twitch.value_label.setText("Connected" if access else "Not connected")
 
-    def _selected_row(self):
-        rows = self.table.selectionModel().selectedRows() if hasattr(self, "table") else []
-        if not rows: return None
-        return rows[0].row()
+    def refresh_library(self,*_):
+        if not hasattr(self,"table"):return
+        rows=self.db.list_vods(self.search.text() if hasattr(self,"search") else "")
+        self.table.setRowCount(len(rows))
+        for i,item in enumerate(rows):
+            values=[item["title"],item.get("source","local").title(),self._duration(item.get("duration_seconds")),self._size(item.get("file_size")),item["file_path"]]
+            for j,value in enumerate(values):
+                cell=QTableWidgetItem(str(value))
+                if j==0:cell.setData(Qt.ItemDataRole.UserRole,item["id"])
+                self.table.setItem(i,j,cell)
+        self.library_status.setText(f"{len(rows)} recording(s) — Twitch entries are references; local files are required for clipping.")
+
+    def import_videos(self):
+        paths,_=QFileDialog.getOpenFileNames(self,"Import recordings",str(Path.home()),"Video files ("+" ".join("*"+x for x in sorted(VIDEO_SUFFIXES))+")")
+        if not paths:return
+        count=0; errors=[]
+        for raw in paths:
+            path=Path(raw)
+            try:self.db.add_vod(path.stem,path,probe_duration(path)); count+=1
+            except (OSError,ValueError) as exc:errors.append(f"{path.name}: {exc}")
+        self.refresh_library(); self.refresh_overview()
+        message=f"Imported or updated {count} local recording(s)."
+        if errors:message+="\n\n"+"\n".join(errors[:5])
+        QMessageBox.information(self,"Import complete",message)
 
     def _selected_vod(self):
-        row = self._selected_row()
-        if row is None: return None
-        item = self.table.item(row, 0)
-        if not item: return None
-        item_id = item.data(Qt.ItemDataRole.UserRole)
-        return next((vod for vod in self.db.list_vods() if vod["id"] == item_id), None)
+        rows=self.table.selectionModel().selectedRows()
+        if not rows:return None
+        item=self.table.item(rows[0].row(),0)
+        return self.db.get_vod(int(item.data(Qt.ItemDataRole.UserRole))) if item else None
 
-    def remove_selected(self) -> None:
-        vod = self._selected_vod()
+    def remove_selected(self):
+        vod=self._selected_vod()
         if not vod:
-            QMessageBox.information(self, "Select a recording", "Choose a VOD from the library first.")
-            return
-        answer = QMessageBox.question(self, "Remove from library", "Remove this entry from VODRIFT? The original video file will NOT be deleted.")
-        if answer == QMessageBox.StandardButton.Yes:
-            self.db.remove_vod(vod["id"])
-            self.refresh_library()
-            self.refresh_overview()
+            QMessageBox.information(self,"Select a recording","Choose a VOD first."); return
+        answer=QMessageBox.question(self,"Remove entry","Remove this entry from the library? Original video files are never deleted.")
+        if answer==QMessageBox.StandardButton.Yes:
+            self.db.remove_vod(vod["id"]); self.refresh_library(); self.refresh_overview()
 
-    def open_selected(self) -> None:
-        vod = self._selected_vod()
+    def open_selected(self):
+        vod=self._selected_vod()
         if not vod:
-            QMessageBox.information(self, "Select a recording", "Choose a VOD from the library first.")
-            return
-        path = Path(vod["file_path"])
-        if path.exists(): QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-        else: QMessageBox.warning(self, "File not found", "This recording has moved or is no longer available.")
+            QMessageBox.information(self,"Select a recording","Choose a VOD first."); return
+        if vod.get("source")=="twitch" and vod.get("video_url"):
+            QDesktopServices.openUrl(QUrl(vod["video_url"])); return
+        path=Path(vod["file_path"])
+        if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        else:QMessageBox.warning(self,"File not found","This recording has moved or is no longer available.")
 
-    def refresh_hardware(self) -> None:
-        self.hardware = detect_hardware()
-        if not hasattr(self, "hardware_layout"): return
-        while self.hardware_layout.rowCount(): self.hardware_layout.removeRow(0)
-        data = [("Operating system", self.hardware.get("os")), ("Processor", self.hardware.get("cpu")),
-                ("Logical cores", self.hardware.get("logical_cores")), ("Memory", f'{self.hardware.get("ram_gb")} GB'),
-                ("NVIDIA GPU", self.hardware.get("gpu") or "Not detected (CPU mode available)"),
-                ("Suggested profile", recommended_profile(self.hardware))]
-        for label, value in data: self.hardware_layout.addRow(label, QLabel(str(value)))
+    def create_clip_from_selection(self):
+        vod=self._selected_vod()
+        if not vod:
+            QMessageBox.information(self,"Select a VOD","Choose a local recording in the library first."); return
+        if vod.get("source")!="local":
+            QMessageBox.information(self,"Local file required","This Twitch entry is metadata only. Download or obtain the VOD file through an authorized method, then import the local file before clipping."); return
+        source=Path(vod["file_path"])
+        if not source.is_file():
+            QMessageBox.warning(self,"File not found","The local recording is no longer at its saved location."); return
+        start,ok=QInputDialog.getDouble(self,"Clip start","Start time (seconds):",0,0,864000,2)
+        if not ok:return
+        duration,ok=QInputDialog.getDouble(self,"Clip duration","Clip length (seconds):",30,1,3600,2)
+        if not ok:return
+        folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
+        destination=folder/f"{safe}_clip_{int(start)}s.mp4"
+        try:
+            self.statusBar().showMessage("Rendering clip with FFmpeg…")
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            output=render_clip(source,destination,start,duration)
+            QMessageBox.information(self,"Clip created",f"Saved new clip:\n{output}")
+        except ClipError as exc:QMessageBox.warning(self,"Clip failed",str(exc))
+        finally:
+            QApplication.restoreOverrideCursor(); self.statusBar().clearMessage()
+            self.refresh_clip_library()
 
-    def choose_output(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Choose output folder", self.output_edit.text())
-        if folder: self.output_edit.setText(folder)
+    def refresh_clip_library(self):
+        if not hasattr(self,"clip_table"):return
+        folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        files=sorted(folder.glob("*_clip_*.mp4"),key=lambda p:p.stat().st_mtime,reverse=True) if folder.exists() else []
+        self.clip_table.setRowCount(len(files))
+        for i,path in enumerate(files[:100]):
+            self.clip_table.setItem(i,0,QTableWidgetItem(path.name))
+            self.clip_table.setItem(i,1,QTableWidgetItem(self._size(path.stat().st_size)))
+            self.clip_table.setItem(i,2,QTableWidgetItem(str(path)))
 
-    def save_preferences(self) -> None:
-        self.settings["profile"] = self.profile_combo.currentText()
-        self.settings["output_directory"] = self.output_edit.text().strip()
-        save_settings(self.settings)
-        self.stat_profile.value_label.setText(self.settings["profile"])
-        QMessageBox.information(self, "Settings saved", "Your VODRIFT settings have been saved.")
+    def connect_twitch(self):
+        client_id=self.twitch_client_id.text().strip()
+        if not client_id:
+            QMessageBox.information(self,"Twitch Client ID","Create a Twitch Developer app and paste its Client ID here."); return
+        self.settings["twitch_client_id"]=client_id; save_settings(self.settings)
+        try:
+            self.twitch_auth=TwitchAuth(client_id)
+            url=self.twitch_auth.begin()
+            webbrowser.open(url)
+            self.twitch_status.setText("Waiting for Twitch authorization in your browser…")
+            self.auth_timer.start()
+        except TwitchError as exc:QMessageBox.warning(self,"Twitch connection failed",str(exc))
 
-def main() -> int:
-    app = QApplication(sys.argv)
-    app.setApplicationName("VODRIFT Studio")
-    window = MainWindow()
-    window.show()
-    return app.exec()
+    def _poll_twitch_auth(self):
+        if not self.twitch_auth:return
+        try:
+            tokens=self.twitch_auth.finish_if_ready()
+            if tokens:
+                save_tokens(tokens); self.auth_timer.stop(); self.twitch_auth=None
+                self.refresh_twitch_status()
+                QMessageBox.information(self,"Twitch connected","Your Twitch account is connected securely.")
+                self.fetch_twitch_vods()
+        except TwitchError as exc:
+            self.auth_timer.stop(); self.twitch_auth=None
+            QMessageBox.warning(self,"Twitch authorization failed",str(exc))
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+    def refresh_twitch_status(self):
+        access,_=load_tokens()
+        self.twitch_status.setText("Connected — ready to fetch your archived VODs." if access else "Not connected. Add your Twitch Client ID, then connect.")
+        self.twitch_connect.setEnabled(not bool(access)); self.twitch_disconnect.setEnabled(bool(access))
+
+    def disconnect_twitch(self):
+        clear_tokens(); self.twitch_vods=[]; self.twitch_table.setRowCount(0); self.refresh_twitch_status(); self.refresh_overview()
+
+    def fetch_twitch_vods(self):
+        client_id=self.twitch_client_id.text().strip()
+        if not client_id:
+            QMessageBox.information(self,"Client ID required","Enter the Twitch Client ID in the box above."); return
+        self.settings["twitch_client_id"]=client_id; save_settings(self.settings)
+        try:
+            client=TwitchClient(client_id); self.twitch_vods=client.get_my_vods(limit=50)
+            self.twitch_table.setRowCount(len(self.twitch_vods))
+            for i,vod in enumerate(self.twitch_vods):
+                values=[vod.get("title","Untitled"),vod.get("created_at",""),vod.get("duration",""),str(vod.get("view_count",0))]
+                for j,value in enumerate(values):
+                    cell=QTableWidgetItem(str(value))
+                    if j==0:cell.setData(Qt.ItemDataRole.UserRole,vod.get("id"))
+                    self.twitch_table.setItem(i,j,cell)
+            self.twitch_status.setText(f"Loaded {len(self.twitch_vods)} archived Twitch VOD(s).")
+        except TwitchError as exc:QMessageBox.warning(self,"Could not load Twitch VODs",str(exc))
+
+    def _selected_twitch_items(self):
+        indexes={x.row() for x in self.twitch_table.selectionModel().selectedRows()}
+        return [self.twitch_vods[i] for i in sorted(indexes) if i<len(self.twitch_vods)]
+
+    def add_selected_twitch_vods(self):
+        selected=self._selected_twitch_items()
+        if not selected:
+            QMessageBox.information(self,"Select Twitch VODs","Select one or more rows first."); return
+        for vod in selected:self.db.add_twitch_vod(vod)
+        self.refresh_library(); self.refresh_overview()
+        QMessageBox.information(self,"VOD references added",f"Added {len(selected)} Twitch VOD reference(s) to your library. Twitch metadata is saved; local video files are still needed for clipping.")
+
+    def open_selected_twitch(self):
+        selected=self._selected_twitch_items()
+        if not selected:
+            QMessageBox.information(self,"Select a Twitch VOD","Select a VOD row first."); return
+        QDesktopServices.openUrl(QUrl(selected[0].get("url","https://www.twitch.tv")))
+
+    def refresh_hardware(self):
+        self.hardware=detect_hardware()
+        if not hasattr(self,"hardware_layout"):return
+        while self.hardware_layout.rowCount():self.hardware_layout.removeRow(0)
+        data=[("Operating system",self.hardware.get("os")),("Processor",self.hardware.get("cpu")),
+              ("Logical cores",self.hardware.get("logical_cores")),("Memory",f'{self.hardware.get("ram_gb")} GB'),
+              ("NVIDIA GPU",self.hardware.get("gpu") or "Not detected (CPU mode available)"),
+              ("Suggested profile",recommended_profile(self.hardware))]
+        for label,value in data:self.hardware_layout.addRow(label,QLabel(str(value)))
+
+    def choose_output(self):
+        folder=QFileDialog.getExistingDirectory(self,"Choose output folder",self.output_edit.text())
+        if folder:self.output_edit.setText(folder)
+
+    def save_preferences(self):
+        self.settings["profile"]=self.profile_combo.currentText()
+        self.settings["output_directory"]=self.output_edit.text().strip()
+        save_settings(self.settings); self.stat_profile.value_label.setText(self.settings["profile"])
+        QMessageBox.information(self,"Settings saved","Your VODRIFT settings have been saved.")
+
+def main():
+    app=QApplication(sys.argv); app.setApplicationName("VODRIFT Studio")
+    window=MainWindow(); window.show(); return app.exec()
+
+if __name__=="__main__":raise SystemExit(main())
