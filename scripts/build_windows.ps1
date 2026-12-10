@@ -6,5 +6,5 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
 $Python = Join-Path (Get-Location) ".venv\Scripts\python.exe"
 & $Python -m pip install --upgrade pip
 & $Python -m pip install -r requirements.txt pyinstaller
-& $Python -m PyInstaller --noconfirm --clean --windowed --name VODRIFT --collect-all PySide6 --add-data "assets;assets" app\main.py
+& $Python -m PyInstaller --noconfirm --clean --windowed --name VODRIFT --paths . --collect-all PySide6 --collect-all keyring --add-data "assets;assets" app\main.py
 Write-Host "Build complete: dist\VODRIFT"
