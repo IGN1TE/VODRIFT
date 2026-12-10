@@ -3,29 +3,26 @@
 ## Prerequisites
 - Windows 10 or 11 (64-bit)
 - Python 3.11 or newer
-- FFmpeg and FFprobe installed and available on PATH (needed as media features are added)
+- FFmpeg on PATH for clip rendering (optional for local import and Twitch VOD discovery)
 
-## Development setup
+## Quick start
+Double-click run_windows.bat. It creates a virtual environment, installs Python dependencies and launches VODRIFT.
 
+## Manual setup
 Open PowerShell in the repository folder:
-
     py -3.11 -m venv .venv
     .\.venv\Scripts\Activate.ps1
     python -m pip install --upgrade pip
     pip install -r requirements.txt
     python -m app.main
 
-If PowerShell blocks virtual-environment activation, use Command Prompt:
-
-    .venv\Scripts\activate.bat
-    python -m pip install -r requirements.txt
-    python -m app.main
-
 ## FFmpeg
-Install a trusted Windows FFmpeg build and add its bin directory to PATH. Verify with:
+Install FFmpeg and add its bin directory to PATH. Verify with ffmpeg -version and ffprobe -version.
 
-    ffmpeg -version
-    ffprobe -version
+## Twitch
+Follow [Twitch setup](TWITCH_SETUP.md) to register a Public Twitch application and configure its local OAuth redirect URL.
 
-## Notes
-This repository is an early development scaffold. Twitch sign-in, AI highlight detection, editing, and social publishing are not implemented yet. Do not add account tokens, VOD files, or other private data to Git.
+## Tests
+Run python -m unittest discover -s tests -v.
+
+This build includes Twitch VOD metadata discovery and basic local trimming, not VOD file downloads or AI highlight detection.
