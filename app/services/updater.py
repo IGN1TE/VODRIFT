@@ -123,10 +123,10 @@ def stage_windows_update(info: UpdateInfo, install_directory: Path | None = None
         backup = parent / (install_dir.name + ".previous")
         script.write_text(
             r"""
-param([int]$ProcessId, [string]$InstallDir, [string]$NewDir, [string]$BackupDir)
+param([int]$TargetProcessId, [string]$InstallDir, [string]$NewDir, [string]$BackupDir)
 $ErrorActionPreference = 'Stop'
 try {
-    try { Wait-Process -Id $ProcessId -Timeout 120 -ErrorAction Stop } catch {}
+    try { Wait-Process -Id $TargetProcessId -Timeout 120 -ErrorAction Stop } catch {}
     if (Test-Path $BackupDir) { Remove-Item -Recurse -Force $BackupDir }
     Move-Item -LiteralPath $InstallDir -Destination $BackupDir
     try {
@@ -149,19 +149,13 @@ try {
         staged_app = staging / "app"
         extracted.rename(staged_app)
         script = staging / "install-update.ps1"
-        script.write_text(
-            script.read_text(encoding="utf-8").replace(
-                "$NewDir", "$NewDir"
-            ),
-            encoding="utf-8",
-        )
         # Store arguments in a small launcher file; paths are passed as arguments,
         # not interpolated into executable PowerShell source.
         launcher = staging / "launch-update.cmd"
         launcher.write_text(
             '@echo off\r\n'
             'powershell.exe -NoProfile -ExecutionPolicy Bypass -File '
-            f'"{script}" -ProcessId {os.getpid()} '
+            f'"{script}" -TargetProcessId {os.getpid()} '
             f'-InstallDir "{install_dir}" -NewDir "{staged_app}" -BackupDir "{backup}"\r\n',
             encoding="utf-8",
         )
