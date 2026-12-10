@@ -1,0 +1,35 @@
+name: Windows test build
+on:
+  workflow_dispatch:
+  push:
+    branches: [phase-2-twitch-clipping]
+    paths:
+      - "app/**"
+      - "assets/**"
+      - "requirements.txt"
+      - "scripts/build_windows.ps1"
+      - ".github/workflows/windows-build.yml"
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+      - name: Build desktop app
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --windowed --name VODRIFT --collect-all PySide6 --add-data "assets;assets" app\main.py
+      - name: Package test build
+        run: Compress-Archive -Path dist\VODRIFT\* -DestinationPath VODRIFT-Windows-Test.zip
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VODRIFT-Windows-Test
+          path: VODRIFT-Windows-Test.zip
+          retention-days: 14
