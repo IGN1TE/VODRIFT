@@ -1,0 +1,89 @@
+"""End-to-end local VOD -> ranked vertical clips -> approval queue orchestration."""
+from __future__ import annotations
+import re
+from datetime import date, time
+from pathlib import Path
+from app.engine.highlights import analyze_audio, transcribe_optional, HighlightError
+from app.editor.vertical import render_vertical_clip, EditError
+from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
+
+EXCITEMENT_TERMS = (
+    "no way", "oh my god", "lets go", "let's go", "insane", "clutch",
+    "holy", "nice", "wow", "crazy", "are you serious",
+)
+
+class PipelineError(RuntimeError):
+    pass
+
+def create_daily_clip_batch(source: Path, output_directory: Path, queue: PublishingQueue,
+                            day: date, timezone: str, *,
+                            first_post: time = time(12, 0),
+                            second_post: time = time(18, 0),
+                            use_speech: bool = False,
+                            clip_seconds: float = 30.0) -> list[dict]:
+    """Create two best-effort vertical clips and queue them pending human approval.
+
+    Source files are never changed. If fewer than two candidates exist, nothing is
+    scheduled. Speech recognition is optional and explicitly opt-in.
+    """
+    source, output_directory = Path(source), Path(output_directory)
+    if not source.is_file():
+        raise PipelineError("The source VOD file does not exist.")
+    try:
+        candidates = analyze_audio(source, clip_seconds=clip_seconds, max_results=20)
+        segments = transcribe_optional(source, max_seconds=1800) if use_speech else []
+    except (HighlightError, OSError, ValueError) as exc:
+        raise PipelineError(str(exc)) from exc
+    if segments:
+        for candidate in candidates:
+            text = " ".join(seg.get("text", "") for seg in segments
+                            if float(seg["end"]) >= candidate.start_seconds
+                            and float(seg["start"]) <= candidate.end_seconds).casefold()
+            hits = [term for term in EXCITEMENT_TERMS if term in text]
+            candidate.score = round(min(100.0, candidate.score + min(18.0, 6.0 * len(hits))), 1)
+            if hits:
+                candidate.reason += "; speech cues: " + ", ".join(hits)
+        candidates.sort(key=lambda item: item.score, reverse=True)
+    if len(candidates) < 2:
+        raise PipelineError("Fewer than two usable highlight candidates were found. No posts were scheduled.")
+    output_directory.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", source.stem).strip("_") or "vod"
+    chosen = candidates[:2]
+    videos: list[Path] = []
+    captions: list[str] = []
+    created = []
+    for index, candidate in enumerate(chosen, 1):
+        destination = output_directory / f"{safe}_vertical_{day.isoformat()}_{index}.mp4"
+        clip_captions = []
+        if segments:
+            for segment in segments:
+                start = max(float(segment["start"]), candidate.start_seconds)
+                end = min(float(segment["end"]), candidate.end_seconds)
+                if end > start:
+                    clip_captions.append({
+                        "start": start - candidate.start_seconds,
+                        "end": end - candidate.start_seconds,
+                        "text": segment.get("text", ""),
+                    })
+        try:
+            render_vertical_clip(source, destination, candidate.start_seconds,
+                                 candidate.end_seconds - candidate.start_seconds,
+                                 captions=clip_captions)
+        except (EditError, OSError) as exc:
+            raise PipelineError(f"Could not render candidate {index}: {exc}") from exc
+        videos.append(destination)
+        captions.append("")
+        created.append({
+            "path": str(destination), "start_seconds": candidate.start_seconds,
+            "end_seconds": candidate.end_seconds, "score": candidate.score,
+            "reason": candidate.reason, "caption_segments": len(clip_captions),
+        })
+    try:
+        ids = schedule_two_daily(queue, videos, day, timezone,
+                                 first_post, second_post, captions)
+    except QueueError as exc:
+        raise PipelineError(str(exc)) from exc
+    for item, queue_id in zip(created, ids):
+        item["queue_id"] = queue_id
+        item["approval_required"] = True
+    return created
