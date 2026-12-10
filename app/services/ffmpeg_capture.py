@@ -166,9 +166,9 @@ class FFmpegLiveCapture:
 def _concat_quote(path: Path) -> str:
     """Quote a local path for FFmpeg's concat demuxer file syntax."""
     value = str(path.resolve())
-    if "\\n" in value or "\\r" in value:
+    if "\n" in value or "\r" in value:
         raise LiveCaptureError("Capture paths cannot contain line breaks.")
-    return "'" + value.replace("'", "'\\\\''") + "'"
+    return "'" + value.replace("'", "'\\''") + "'"
 
 
 def export_saved_moment(buffer: RollingCaptureBuffer, moment_id: str,
@@ -198,8 +198,9 @@ def export_saved_moment(buffer: RollingCaptureBuffer, moment_id: str,
     first_segment = next(item for item in buffer.segments if item.segment_id == moment.segment_ids[0])
     offset = max(0.0, moment.start_time - first_segment.start_time)
     duration = moment.end_time - moment.start_time
+    completed = False
     try:
-        concat_file.write_text("".join(f"file {_concat_quote(path)}\\n" for path in paths), encoding="utf-8")
+        concat_file.write_text("".join(f"file {_concat_quote(path)}\n" for path in paths), encoding="utf-8")
         command = [executable, "-hide_banner", "-loglevel", "error", "-f", "concat",
                    "-safe", "0", "-i", str(concat_file), "-ss", f"{offset:.3f}",
                    "-t", f"{duration:.3f}", "-map", "0:v:0", "-map", "0:a?",
@@ -210,11 +211,12 @@ def export_saved_moment(buffer: RollingCaptureBuffer, moment_id: str,
         if result.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
             detail = (result.stderr or "FFmpeg produced no output.").strip()[-1200:]
             raise LiveCaptureError(f"Moment export failed: {detail}")
+        completed = True
         return output
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise LiveCaptureError(f"Moment export could not complete: {exc}") from exc
     finally:
         concat_file.unlink(missing_ok=True)
         # Never leave a partial output that looks like a completed clip.
-        if output.exists() and output.stat().st_size == 0:
+        if not completed:
             output.unlink(missing_ok=True)
