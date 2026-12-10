@@ -116,3 +116,11 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Stage 1: added local SQLite creator profiles, editable preference JSON and creator-scoped feedback events. This is explicit feedback capture, not model training.
 - Stage 2B: added a deterministic explainable ranker using the existing candidate score plus overlapping detector evidence; creator signal weights are bounded and each result includes a score breakdown and reasons.
 - Focused tests added for profile isolation, feedback validation and ranking behavior. CI for the newest commit is pending; no real gameplay-model accuracy or PC smoke test is claimed.
+
+
+### December 10, 2026 — scoring wired into the job pipeline
+- The approval-first daily clip pipeline now runs explainable ranking after audio/transcript candidate generation and before rendering.
+- Job payloads can carry versioned detector evidence and explicit creator preferences. If a creator ID is supplied and a matching local profile exists, the handler loads that profile's saved preferences.
+- Rendered clip records include score breakdowns and ranking reasons; the publishing queue remains approval-gated.
+- Test files use the repository's standard-library unittest runner (no extra pytest dependency).
+- Gameplay event detection is still an adapter contract/evidence input; no unsupported gameplay classifier or accuracy claim has been added.
