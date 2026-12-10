@@ -4,8 +4,9 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 from pathlib import Path
+import time
 
-from app.services.ffmpeg_capture import build_capture_command, export_saved_moment, LiveCaptureError
+from app.services.ffmpeg_capture import build_capture_command, export_saved_moment, LiveCaptureError, FFmpegLiveCapture
 from app.services.live_capture import RollingCaptureBuffer
 
 
@@ -77,6 +78,26 @@ class FFmpegCaptureCommandTests(unittest.TestCase):
                 with self.assertRaises(LiveCaptureError):
                     export_saved_moment(buffer, moment.moment_id, output, ffmpeg_path='ffmpeg')
             self.assertFalse(output.exists())
+
+
+    def test_capture_monitor_indexes_completed_ffmpeg_csv_segments(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            buffer = RollingCaptureBuffer(root)
+            segment = root / 'capture-000001.mkv'
+            segment.write_bytes(b'captured-media')
+            listing = root / 'capture-segments.csv'
+            listing.write_text(f'{segment},0.0,5.0\n', encoding='utf-8')
+            seen = []
+            capture = FFmpegLiveCapture(buffer, ['-i', 'rtmp://127.0.0.1/live'],
+                                        ffmpeg_path='ffmpeg', on_segment=seen.append)
+            capture.list_path = listing
+            capture._started_at = time.monotonic()
+            capture._index_completed_segments()
+            self.assertEqual(len(buffer.segments), 1)
+            self.assertEqual(seen[0].filename, segment.name)
+            moment = capture.save_recent_moment(4, 'test moment')
+            self.assertEqual(buffer.moments[0].moment_id, moment.moment_id)
 
 if __name__ == "__main__":
     unittest.main()
