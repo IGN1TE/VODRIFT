@@ -7,6 +7,7 @@ from app.config import APP_DIR
 
 DEFAULT_DB = APP_DIR / "vodrift.sqlite3"
 
+
 class Database:
     def __init__(self, path: Path | None = None) -> None:
         self.path = Path(path) if path else DEFAULT_DB
@@ -34,12 +35,33 @@ class Database:
                 file_size INTEGER, imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(vods)")}
-            migrations = {"source": "TEXT NOT NULL DEFAULT 'local'", "external_id": "TEXT",
-                          "video_url": "TEXT", "thumbnail_url": "TEXT"}
+            migrations = {
+                "source": "TEXT NOT NULL DEFAULT 'local'",
+                "external_id": "TEXT",
+                "video_url": "TEXT",
+                "thumbnail_url": "TEXT",
+                "created_at": "TEXT",
+                "language": "TEXT",
+                "view_count": "INTEGER",
+                "broadcaster_name": "TEXT",
+                "processing_status": "TEXT NOT NULL DEFAULT 'unprocessed'",
+                "last_processed_at": "TEXT",
+            }
             for name, declaration in migrations.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE vods ADD COLUMN {name} {declaration}")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_vods_external_id ON vods(external_id) WHERE external_id IS NOT NULL")
+            db.execute("""CREATE TABLE IF NOT EXISTS processing_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                vod_id INTEGER NOT NULL,
+                operation TEXT NOT NULL,
+                status TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '',
+                started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                finished_at TEXT,
+                FOREIGN KEY(vod_id) REFERENCES vods(id) ON DELETE CASCADE
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_processing_history_vod ON processing_history(vod_id, started_at DESC)")
 
     def add_vod(self, title: str, file_path: Path, duration_seconds: float | None = None) -> int:
         path = Path(file_path).expanduser().resolve()
@@ -55,13 +77,51 @@ class Database:
         external_id = str(vod["id"])
         pseudo_path = "twitch://" + external_id
         with self.connect() as db:
-            db.execute("""INSERT INTO vods(title,file_path,duration_seconds,source,external_id,video_url,thumbnail_url)
-                VALUES(?,?,?,'twitch',?,?,?) ON CONFLICT(external_id) DO UPDATE SET
-                title=excluded.title,duration_seconds=excluded.duration_seconds,
-                video_url=excluded.video_url,thumbnail_url=excluded.thumbnail_url""",
-                (vod.get("title") or "Twitch VOD", pseudo_path, None, external_id,
-                 vod.get("url"), vod.get("thumbnail_url")))
+            db.execute("""INSERT INTO vods
+                (title,file_path,duration_seconds,source,external_id,video_url,thumbnail_url,
+                 created_at,language,view_count,broadcaster_name)
+                VALUES(?,?,NULL,'twitch',?,?,?,?,?,?,?)
+                ON CONFLICT(external_id) DO UPDATE SET
+                title=excluded.title,video_url=excluded.video_url,
+                thumbnail_url=excluded.thumbnail_url,created_at=excluded.created_at,
+                language=excluded.language,view_count=excluded.view_count,
+                broadcaster_name=excluded.broadcaster_name""",
+                (vod.get("title") or "Twitch VOD", pseudo_path, external_id,
+                 vod.get("url"), vod.get("thumbnail_url"), vod.get("created_at"),
+                 vod.get("language"), vod.get("view_count"), vod.get("user_name")))
             return int(db.execute("SELECT id FROM vods WHERE external_id=?", (external_id,)).fetchone()["id"])
+
+    def update_vod_metadata(self, item_id: int, **fields) -> None:
+        allowed = {"title", "created_at", "language", "view_count", "broadcaster_name",
+                   "thumbnail_url", "video_url", "processing_status"}
+        values = {key: value for key, value in fields.items() if key in allowed}
+        if not values:
+            return
+        assignments = ", ".join(f"{key}=?" for key in values)
+        with self.connect() as db:
+            cur = db.execute(f"UPDATE vods SET {assignments} WHERE id=?",
+                             (*values.values(), item_id))
+            if cur.rowcount != 1:
+                raise ValueError(f"VOD {item_id} was not found.")
+
+    def record_processing(self, vod_id: int, operation: str, status: str,
+                          details: str = "", *, finished: bool = True) -> int:
+        if status not in {"queued", "running", "completed", "failed", "cancelled"}:
+            raise ValueError("Unsupported processing status.")
+        with self.connect() as db:
+            cur = db.execute("""INSERT INTO processing_history
+                (vod_id,operation,status,details,finished_at)
+                VALUES(?,?,?,?,CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END)""",
+                (vod_id, operation.strip(), status, details[:2000], int(finished)))
+            db.execute("UPDATE vods SET processing_status=?,last_processed_at=CURRENT_TIMESTAMP WHERE id=?",
+                       (status, vod_id))
+            return int(cur.lastrowid)
+
+    def list_processing_history(self, vod_id: int) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute("""SELECT * FROM processing_history
+                WHERE vod_id=? ORDER BY started_at DESC,id DESC""", (vod_id,)).fetchall()
+            return [dict(row) for row in rows]
 
     def list_vods(self, search: str = "") -> list[dict]:
         with self.connect() as db:
