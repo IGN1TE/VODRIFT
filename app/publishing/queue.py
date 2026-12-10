@@ -129,3 +129,16 @@ def two_daily_slots(day: date, timezone: str, first: time = time(12, 0),
     if slots[0] >= slots[1]:
         raise QueueError("The first posting time must be earlier than the second.")
     return slots
+
+def schedule_two_daily(queue: PublishingQueue, videos: list[Path], day: date,
+                       timezone: str, first: time = time(12, 0),
+                       second: time = time(18, 0), captions: list[str] | None = None) -> list[int]:
+    """Queue exactly two local videos at the configured daily slots, pending approval."""
+    if len(videos) != 2:
+        raise QueueError("Exactly two rendered videos are required for a two-post day.")
+    slots = two_daily_slots(day, timezone, first, second)
+    texts = captions or ["", ""]
+    if len(texts) != 2:
+        raise QueueError("Provide either zero or exactly two captions.")
+    return [queue.enqueue(videos[index], texts[index], timezone, slots[index])
+            for index in range(2)]
