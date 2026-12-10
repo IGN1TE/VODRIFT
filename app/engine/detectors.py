@@ -108,5 +108,6 @@ def merge_detections(groups: Iterable[Iterable[Detection]], *, overlap_seconds: 
         else:
             merged.append({"start_seconds":item.start_seconds,"end_seconds":item.end_seconds,
                            "signals":[{"kind":item.kind,"confidence":item.confidence,
-                                       "evidence":item.evidence,"source":item.source}]})
+                                       "evidence":item.evidence,"source":item.source,
+                                       "detector_version":item.detector_version,"metadata":item.metadata}]})
     return merged
