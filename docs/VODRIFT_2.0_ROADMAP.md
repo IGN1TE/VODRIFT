@@ -157,3 +157,10 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Commands can require explicit confirmation. Command dispatch records creator, command, arguments and confirmation state through an optional audit callback.
 - No natural-language model, arbitrary shell, unrestricted filesystem access or direct publishing capability is included in this service.
 - Added tests for allowlisting, creator scoping, confirmation enforcement, argument validation and unsafe command rejection.
+
+
+### December 10, 2026 — live-capture buffer foundation
+- Stage 5: added `app/services/live_capture.py`, a local rolling-segment index with configurable duration and byte caps, atomic JSON manifest writes, saved-moment markers and segment pinning.
+- Added restart recovery that validates manifest-backed files and removes unindexed partial/orphan segment files; saved moments remain protected from normal retention pruning.
+- Added focused tests for duration rotation, pinned-moment recovery, hard byte-limit rejection and path containment.
+- This increment is the storage/retention layer only: it does not yet launch FFmpeg/OBS capture, provide a hotkey/UI, or assemble moment segments into an export. Capture source integration and Windows smoke testing remain outstanding.
