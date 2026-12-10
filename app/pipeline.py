@@ -7,6 +7,7 @@ from typing import Callable
 from app.engine.highlights import analyze_audio, transcribe_optional, HighlightError
 from app.engine.highlight_scoring import rank_highlights
 from app.engine.detector_adapters import DetectorRegistry
+from app.engine.adaptive_editing import suggest_adaptive_recipe
 from app.editor.vertical import render_vertical_clip, EditError
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
 
@@ -114,10 +115,19 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
             raise PipelineError(f"Could not render candidate {index}: {exc}") from exc
         videos.append(destination)
         captions.append("")
+        clip_detections = [item for item in (detections or [])
+                           if item.start_seconds < candidate.end_seconds
+                           and item.end_seconds > candidate.start_seconds]
+        adaptive_recipe = suggest_adaptive_recipe(
+            clip_detections, creator_preferences or {},
+            overrides=(creator_preferences or {}).get("edit_overrides"),
+        )
         created.append({
             "path": str(destination), "start_seconds": candidate.start_seconds,
             "end_seconds": candidate.end_seconds, "score": candidate.score,
             "reason": candidate.reason, "caption_segments": len(clip_captions),
+            "detector_status": detector_status,
+            "adaptive_recipe": adaptive_recipe,
             "score_breakdown": next((row["score_breakdown"] for row in ranked_rows
                                      if row["start_seconds"] == candidate.start_seconds
                                      and row["end_seconds"] == candidate.end_seconds), {}),
