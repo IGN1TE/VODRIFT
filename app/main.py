@@ -76,7 +76,10 @@ class MainWindow(QMainWindow):
         outer = QHBoxLayout(root); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
         sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(225)
         side = QVBoxLayout(sidebar); side.setContentsMargins(17,24,17,18)
-        brand = QLabel("VODRIFT"); brand.setObjectName("brand")
+        brand = QLabel(); brand.setObjectName("brand")
+        wordmark = ROOT / "assets" / "branding" / "vodrift-wordmark.svg"
+        if wordmark.exists(): brand.setPixmap(QIcon(str(wordmark)).pixmap(180, 45))
+        else: brand.setText("VODRIFT")
         tagline = QLabel("YOUR STREAM. IN MOTION."); tagline.setObjectName("tagline")
         side.addWidget(brand); side.addWidget(tagline); side.addSpacing(28)
         nav_items = [("Overview","⌂   Overview"),("VOD Library","▤   VOD Library"),
