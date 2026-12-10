@@ -67,8 +67,8 @@ def layered_filter_graph(width: int = 1080, height: int = 1920, *,
                         facecam_width: int = 420, margin: int = 48) -> str:
     """Return a validated FFmpeg filter graph for gameplay plus a separate facecam input.
 
-    Inputs: [0:v] gameplay, [1:v] facecam. Supported layouts are floating and split.
-    Circular masking and animated templates are intentionally left to a later editor pass.
+    Inputs: [0:v] gameplay, [1:v] facecam. Each video input is split before
+    reuse so FFmpeg never attempts to consume the same input pad twice.
     """
     if width <= 0 or height <= 0 or width % 2 or height % 2:
         raise EditError("Output dimensions must be positive even numbers.")
@@ -80,22 +80,34 @@ def layered_filter_graph(width: int = 1080, height: int = 1920, *,
         raise EditError("Facecam width is outside the supported range.")
     if margin < 0 or margin * 2 >= min(width, height):
         raise EditError("Invalid facecam margin.")
+
     if background == "blur":
-        bg = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=20:10[bg]"
+        bg = (f"[0:v]split=2[bgsrc][gamesrc];"
+              f"[bgsrc]scale={width}:{height}:force_original_aspect_ratio=increase,"
+              f"crop={width}:{height},boxblur=20:10[bg]")
     elif background == "solid":
-        bg = f"color=c=black:s={width}x{height}[bg]"
+        bg = (f"[0:v]split=1[gamesrc];"
+              f"color=c=black:s={width}x{height}[bg]")
     else:
-        bg = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}[bg]"
+        bg = (f"[0:v]split=2[bgsrc][gamesrc];"
+              f"[bgsrc]scale={width}:{height}:force_original_aspect_ratio=increase,"
+              f"crop={width}:{height}[bg]")
+
     if layout == "split":
-        game = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease[game]"
         half = height // 2
-        return (bg + ";" + game + f";[game]scale={width}:{half}[game2];"
-                f"[1:v]scale={width}:{half}[face];[bg][game2]overlay=0:0[tmp];"
+        return (bg + ";"
+                f"[gamesrc]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                f"scale={width}:{half}[game];"
+                f"[1:v]scale={width}:{half}[face];"
+                f"[bg][game]overlay=0:0[tmp];"
                 f"[tmp][face]overlay=0:{half},format=yuv420p")
+
     face_h = int(facecam_width * 9 / 16)
     x, y = width - facecam_width - margin, margin
-    return (bg + f";[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
-            f"[1:v]scale={facecam_width}:{face_h}[face];[bg][fg]overlay=(W-w)/2:(H-h)/2[tmp];"
+    return (bg + ";"
+            f"[gamesrc]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+            f"[1:v]scale={facecam_width}:{face_h}[face];"
+            f"[bg][fg]overlay=(W-w)/2:(H-h)/2[tmp];"
             f"[tmp][face]overlay={x}:{y},format=yuv420p")
 
 def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
