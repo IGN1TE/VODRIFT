@@ -1,0 +1,39 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.services.database import Database
+
+
+class ProcessingHistoryTests(unittest.TestCase):
+    def test_twitch_metadata_and_processing_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "vodrift.sqlite3")
+            vod_id = db.add_twitch_vod({
+                "id": "12345", "title": "Ranked clutch", "url": "https://twitch.tv/videos/12345",
+                "thumbnail_url": "https://example.invalid/thumb.jpg",
+                "created_at": "2026-12-10T10:00:00Z", "language": "en",
+                "view_count": 250, "user_name": "creator",
+            })
+            item = db.get_vod(vod_id)
+            self.assertEqual(item["external_id"], "12345")
+            self.assertEqual(item["view_count"], 250)
+            self.assertEqual(item["broadcaster_name"], "creator")
+            history_id = db.record_processing(vod_id, "highlight_analysis", "completed", "3 candidates")
+            history = db.list_processing_history(vod_id)
+            self.assertEqual(history[0]["id"], history_id)
+            self.assertEqual(history[0]["details"], "3 candidates")
+            self.assertEqual(db.get_vod(vod_id)["processing_status"], "completed")
+
+    def test_twitch_vod_upsert_does_not_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "vodrift.sqlite3")
+            first = db.add_twitch_vod({"id": "9", "title": "Old"})
+            second = db.add_twitch_vod({"id": "9", "title": "New", "view_count": 10})
+            self.assertEqual(first, second)
+            self.assertEqual(len(db.list_vods()), 1)
+            self.assertEqual(db.get_vod(first)["title"], "New")
+
+
+if __name__ == "__main__":
+    unittest.main()
