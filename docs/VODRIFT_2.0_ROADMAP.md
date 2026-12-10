@@ -164,3 +164,10 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Added restart recovery that validates manifest-backed files and removes unindexed partial/orphan segment files; saved moments remain protected from normal retention pruning.
 - Added focused tests for duration rotation, pinned-moment recovery, hard byte-limit rejection and path containment.
 - This increment is the storage/retention layer only: it does not yet launch FFmpeg/OBS capture, provide a hotkey/UI, or assemble moment segments into an export. Capture source integration and Windows smoke testing remain outstanding.
+
+
+### December 10, 2026 — FFmpeg capture backend
+- Added `app/services/ffmpeg_capture.py` to launch FFmpeg with a shell-free argument list, segment an explicitly configured input into Matroska chunks, read FFmpeg's completed-segment CSV index and feed finalized segments into the bounded rolling buffer.
+- Added a supervised monitor thread, graceful stop request with terminate/kill fallback, recent-moment pinning over finalized segments and callbacks for segment/error events.
+- Added command-construction tests covering segment muxer settings, required input arguments and bounded segment durations.
+- This is a backend service, not yet exposed in the desktop UI. Device-specific OBS/DirectShow configuration, audio/video source selection, Windows smoke testing and moment-to-export assembly remain outstanding.
