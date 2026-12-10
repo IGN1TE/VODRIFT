@@ -20,6 +20,7 @@ from app.integrations.twitch.client import TwitchClient
 from app.engine.clipping import render_clip, ClipError, ffmpeg_available
 from app.engine.highlights import analyze_audio, HighlightError, save_highlights
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
+from app.editor.vertical import render_vertical_clip, EditError
 from app.ui.theme import APP_STYLE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -163,9 +164,10 @@ class MainWindow(QMainWindow):
         add=QPushButton("＋ Import videos"); add.setObjectName("primary"); add.clicked.connect(self.import_videos)
         open_btn=QPushButton("Open"); open_btn.clicked.connect(self.open_selected)
         clip=QPushButton("Create clip"); clip.clicked.connect(self.create_clip_from_selection)
+        vertical=QPushButton("Create vertical TikTok clip"); vertical.clicked.connect(self.create_vertical_clip_from_selection)
         analyze=QPushButton("Find highlights"); analyze.clicked.connect(self.analyze_selected_vod)
         remove=QPushButton("Remove entry"); remove.clicked.connect(self.remove_selected)
-        for w in (self.search,add,open_btn,clip,analyze,remove): tools.addWidget(w,1 if w is self.search else 0)
+        for w in (self.search,add,open_btn,clip,vertical,analyze,remove): tools.addWidget(w,1 if w is self.search else 0)
         layout.addLayout(tools)
         self.table=QTableWidget(0,5); self.table.setHorizontalHeaderLabels(["Title","Source","Duration","Size","Location"])
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -467,6 +469,33 @@ class MainWindow(QMainWindow):
             output=render_clip(source,destination,start,duration)
             QMessageBox.information(self,"Clip created",f"Saved new clip:\n{output}")
         except ClipError as exc:QMessageBox.warning(self,"Clip failed",str(exc))
+        finally:
+            QApplication.restoreOverrideCursor(); self.statusBar().clearMessage()
+            self.refresh_clip_library()
+
+    def create_vertical_clip_from_selection(self):
+        vod=self._selected_vod()
+        if not vod:
+            QMessageBox.information(self,"Select a VOD","Choose a local recording in the library first."); return
+        if vod.get("source")!="local":
+            QMessageBox.information(self,"Local file required","Import the authorized local video file before rendering a vertical clip."); return
+        source=Path(vod["file_path"])
+        if not source.is_file():
+            QMessageBox.warning(self,"File not found","The local recording is no longer at its saved location."); return
+        start,ok=QInputDialog.getDouble(self,"Vertical clip start","Start time (seconds):",0,0,864000,2)
+        if not ok:return
+        duration,ok=QInputDialog.getDouble(self,"Vertical clip duration","Clip length (seconds):",30,1,300,2)
+        if not ok:return
+        folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
+        destination=folder/f"{safe}_vertical_{int(start)}s.mp4"
+        try:
+            self.statusBar().showMessage("Rendering 9:16 vertical clip…")
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            output=render_vertical_clip(source,destination,start,duration)
+            QMessageBox.information(self,"Vertical clip created",
+                f"Saved a new 9:16 MP4. It has not been published.\n\n{output}\n\nUse Publishing to schedule it for review and approval.")
+        except EditError as exc: QMessageBox.warning(self,"Vertical render failed",str(exc))
         finally:
             QApplication.restoreOverrideCursor(); self.statusBar().clearMessage()
             self.refresh_clip_library()
