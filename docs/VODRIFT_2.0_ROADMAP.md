@@ -171,3 +171,9 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Added a supervised monitor thread, graceful stop request with terminate/kill fallback, recent-moment pinning over finalized segments and callbacks for segment/error events.
 - Added command-construction tests covering segment muxer settings, required input arguments and bounded segment durations.
 - This is a backend service, not yet exposed in the desktop UI. Device-specific OBS/DirectShow configuration, audio/video source selection, Windows smoke testing and moment-to-export assembly remain outstanding.
+
+
+### December 10, 2026 — saved-moment export
+- Added FFmpeg assembly of a saved moment into a standalone MP4, using a concat manifest and trimming to the selected session-time range.
+- Export refuses to overwrite existing files, runs without a shell, applies a standard H.264/AAC output profile and removes temporary manifests and failed partial outputs.
+- Added mocked tests for successful export command flow and failure cleanup. Real media/FFmpeg codec compatibility and UI/job integration remain to be smoke-tested.
