@@ -24,10 +24,10 @@ jobs:
       - name: Build desktop app
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --windowed --name VODRIFT --collect-all PySide6 --add-data "assets;assets" app\main.py
+          python -m PyInstaller --noconfirm --clean --windowed --name VODRIFT --paths . --collect-all PySide6 --collect-all keyring --add-data "assets;assets" app\main.py
       - name: Package test build
-        run: Compress-Archive -Path dist\VODRIFT\* -DestinationPath VODRIFT-Windows-Test.zip
         shell: pwsh
+        run: Compress-Archive -Path dist\VODRIFT\* -DestinationPath VODRIFT-Windows-Test.zip
       - uses: actions/upload-artifact@v4
         with:
           name: VODRIFT-Windows-Test
