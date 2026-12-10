@@ -8,6 +8,8 @@ on:
       - "assets/**"
       - "requirements.txt"
       - "scripts/build_windows.ps1"
+      - "scripts/build_installer.ps1"
+      - "installer/**"
       - ".github/workflows/windows-build.yml"
 jobs:
   build:
@@ -21,15 +23,21 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
+          choco install innosetup --no-progress -y
       - name: Build desktop app
         shell: pwsh
         run: |
           python -m PyInstaller --noconfirm --clean --windowed --name VODRIFT --paths . --collect-all PySide6 --collect-all keyring --add-data "assets;assets" app\main.py
-      - name: Package test build
+      - name: Build test installer
+        shell: pwsh
+        run: ./scripts/build_installer.ps1
+      - name: Package test updater payload
         shell: pwsh
         run: Compress-Archive -Path dist\VODRIFT\* -DestinationPath VODRIFT-Windows-Test.zip
       - uses: actions/upload-artifact@v4
         with:
           name: VODRIFT-Windows-Test
-          path: VODRIFT-Windows-Test.zip
+          path: |
+            VODRIFT-Windows-Test.zip
+            dist/installer/VODRIFT-Setup.exe
           retention-days: 14
