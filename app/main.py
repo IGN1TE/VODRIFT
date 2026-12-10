@@ -2,7 +2,7 @@
 from __future__ import annotations
 import re, sys, webbrowser
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl, QThread, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -17,6 +17,7 @@ from app.services.media import VIDEO_SUFFIXES, probe_duration
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
 from app.engine.clipping import render_clip, ClipError, ffmpeg_available
+from app.engine.highlights import analyze_audio, HighlightError, save_highlights
 from app.ui.theme import APP_STYLE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,6 +32,22 @@ def heading(text: str) -> QLabel:
     label.setObjectName("pageTitle")
     return label
 
+class HighlightWorker(QThread):
+    finished_analysis = Signal(object)
+    failed_analysis = Signal(str)
+
+    def __init__(self, source: Path):
+        super().__init__()
+        self.source = source
+
+    def run(self):
+        try:
+            results = analyze_audio(self.source, clip_seconds=30, max_results=12)
+            self.finished_analysis.emit(results)
+        except (HighlightError, OSError, ValueError) as exc:
+            self.failed_analysis.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -43,6 +60,7 @@ class MainWindow(QMainWindow):
         self.hardware = detect_hardware()
         self.twitch_auth: TwitchAuth | None = None
         self.twitch_vods: list[dict] = []
+        self.highlight_worker: HighlightWorker | None = None
         self.stack = QStackedWidget()
         self.nav_buttons: list[QPushButton] = []
         self._build_shell()
@@ -137,8 +155,9 @@ class MainWindow(QMainWindow):
         add=QPushButton("＋ Import videos"); add.setObjectName("primary"); add.clicked.connect(self.import_videos)
         open_btn=QPushButton("Open"); open_btn.clicked.connect(self.open_selected)
         clip=QPushButton("Create clip"); clip.clicked.connect(self.create_clip_from_selection)
+        analyze=QPushButton("Find highlights"); analyze.clicked.connect(self.analyze_selected_vod)
         remove=QPushButton("Remove entry"); remove.clicked.connect(self.remove_selected)
-        for w in (self.search,add,open_btn,clip,remove): tools.addWidget(w,1 if w is self.search else 0)
+        for w in (self.search,add,open_btn,clip,analyze,remove): tools.addWidget(w,1 if w is self.search else 0)
         layout.addLayout(tools)
         self.table=QTableWidget(0,5); self.table.setHorizontalHeaderLabels(["Title","Source","Duration","Size","Location"])
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -285,6 +304,45 @@ class MainWindow(QMainWindow):
         path=Path(vod["file_path"])
         if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
         else:QMessageBox.warning(self,"File not found","This recording has moved or is no longer available.")
+
+    def analyze_selected_vod(self):
+        vod = self._selected_vod()
+        if not vod:
+            QMessageBox.information(self, "Select a VOD", "Choose a local recording in the library first.")
+            return
+        if vod.get("source") != "local":
+            QMessageBox.information(self, "Local file required", "Import a local video file before analyzing it.")
+            return
+        source = Path(vod["file_path"])
+        if not source.is_file():
+            QMessageBox.warning(self, "File not found", "The selected recording is no longer available.")
+            return
+        if self.highlight_worker and self.highlight_worker.isRunning():
+            QMessageBox.information(self, "Analysis running", "VODRIFT is already analyzing a recording.")
+            return
+        self.statusBar().showMessage("Analyzing audio for potential highlights…")
+        self.highlight_worker = HighlightWorker(source)
+        self.highlight_worker.finished_analysis.connect(lambda results: self._highlights_ready(source, results))
+        self.highlight_worker.failed_analysis.connect(self._highlights_failed)
+        self.highlight_worker.start()
+
+    def _highlights_ready(self, source: Path, results):
+        self.statusBar().clearMessage()
+        report = Path(self.settings.get("output_directory", str(Path.home()/"Videos"/"VODRIFT"))) / (source.stem + "_highlights.json")
+        try:
+            save_highlights(results, report)
+        except OSError as exc:
+            QMessageBox.warning(self, "Could not save analysis", str(exc))
+            return
+        if not results:
+            QMessageBox.information(self, "Analysis complete", "No clear audio activity spikes were found. Try a recording with game/chat audio.")
+            return
+        lines = [f"{item.start_seconds:.0f}s–{item.end_seconds:.0f}s  |  Score {item.score:.0f}/100  |  {item.reason}" for item in results]
+        QMessageBox.information(self, "Potential highlights", "These are audio-based candidates, not confirmed exciting moments:\\n\\n" + "\\n".join(lines) + f"\\n\\nReport saved to:\\n{report}")
+
+    def _highlights_failed(self, message: str):
+        self.statusBar().clearMessage()
+        QMessageBox.warning(self, "Highlight analysis failed", message)
 
     def create_clip_from_selection(self):
         vod=self._selected_vod()
