@@ -5,6 +5,7 @@ from datetime import date, time
 from pathlib import Path
 from typing import Callable
 from app.engine.highlights import analyze_audio, transcribe_optional, HighlightError
+from app.engine.highlight_scoring import rank_highlights
 from app.editor.vertical import render_vertical_clip, EditError
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
 
@@ -22,6 +23,8 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
                             second_post: time = time(18, 0),
                             use_speech: bool = False,
                             clip_seconds: float = 30.0,
+                            detections: list | None = None,
+                            creator_preferences: dict | None = None,
                             on_progress: Callable[[float, str], None] | None = None) -> list[dict]:
     """Create two best-effort vertical clips and queue them pending human approval.
 
@@ -54,9 +57,28 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
         candidates.sort(key=lambda item: item.score, reverse=True)
     if len(candidates) < 2:
         raise PipelineError("Fewer than two usable highlight candidates were found. No posts were scheduled.")
+    # The existing audio/transcript candidate score remains the baseline. Optional
+    # detector evidence and active-creator preferences provide transparent boosts.
+    candidate_rows = [
+        {"start_seconds": item.start_seconds, "end_seconds": item.end_seconds,
+         "score": item.score, "reason": item.reason}
+        for item in candidates
+    ]
+    ranked_rows = rank_highlights(candidate_rows, detections or [], creator_preferences or {})
+    candidate_by_interval = {
+        (item.start_seconds, item.end_seconds): item for item in candidates
+    }
+    chosen = []
+    for row in ranked_rows:
+        candidate = candidate_by_interval[(row["start_seconds"], row["end_seconds"])]
+        candidate.score = row["rank_score"]
+        reasons = row["ranking_reasons"]
+        if reasons:
+            candidate.reason += "; ranking: " + "; ".join(reasons)
+        chosen.append(candidate)
     output_directory.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9_-]+", "_", source.stem).strip("_") or "vod"
-    chosen = candidates[:2]
+    chosen = chosen[:2]
     videos: list[Path] = []
     captions: list[str] = []
     created = []
@@ -87,6 +109,9 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
             "path": str(destination), "start_seconds": candidate.start_seconds,
             "end_seconds": candidate.end_seconds, "score": candidate.score,
             "reason": candidate.reason, "caption_segments": len(clip_captions),
+            "score_breakdown": next((row["score_breakdown"] for row in ranked_rows
+                                     if row["start_seconds"] == candidate.start_seconds
+                                     and row["end_seconds"] == candidate.end_seconds), {}),
         })
         if on_progress:
             on_progress(40 + index * 25, f"Rendered clip {index} of {len(chosen)}")
