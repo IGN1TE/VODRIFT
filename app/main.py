@@ -607,6 +607,7 @@ class MainWindow(QMainWindow):
     def refresh_job_table(self):
         if not hasattr(self, "job_table"):
             return
+        selected_id = self._selected_job_id()
         rows = self.job_queue.list_jobs()
         self.job_table.setRowCount(min(len(rows), 100))
         active = 0
@@ -620,6 +621,8 @@ class MainWindow(QMainWindow):
                 if column == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, item["id"])
                 self.job_table.setItem(index, column, cell)
+            if item["id"] == selected_id:
+                self.job_table.selectRow(index)
         self.job_status.setText(f"{active} active/paused job(s) · {len(rows)} total · newest 100 shown.")
 
     def pause_selected_job(self):
@@ -680,6 +683,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Background worker encountered an internal error.")
 
     def closeEvent(self, event):
+        if getattr(self, "job_refresh_timer", None):
+            self.job_refresh_timer.stop()
         if getattr(self, "job_worker", None):
             self.job_worker.stop(timeout=3.0)
         super().closeEvent(event)
