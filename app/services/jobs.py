@@ -100,6 +100,10 @@ class JobQueue:
     def pause(self, job_id: int) -> None:
         self._transition(job_id, "running", "paused")
 
+    def pause_queued(self, job_id: int) -> None:
+        """Pause a job before a worker claims it; running jobs need cooperative checkpoints."""
+        self._transition(job_id, "queued", "paused")
+
     def resume(self, job_id: int) -> None:
         self._transition(job_id, "paused", "queued")
 
