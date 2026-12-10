@@ -81,7 +81,7 @@ class Database:
                 (title,file_path,duration_seconds,source,external_id,video_url,thumbnail_url,
                  created_at,language,view_count,broadcaster_name)
                 VALUES(?,?,NULL,'twitch',?,?,?,?,?,?,?)
-                ON CONFLICT(external_id) DO UPDATE SET
+                ON CONFLICT(external_id) WHERE external_id IS NOT NULL DO UPDATE SET
                 title=excluded.title,video_url=excluded.video_url,
                 thumbnail_url=excluded.thumbnail_url,created_at=excluded.created_at,
                 language=excluded.language,view_count=excluded.view_count,
