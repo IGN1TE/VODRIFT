@@ -4,7 +4,7 @@ import re, sys, webbrowser
 from datetime import date, time, datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QUrl, QThread, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, QThread, Signal, QObject
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -16,6 +16,8 @@ from app.config import APP_DIR, load_settings, save_settings
 from app.hardware import detect_hardware, recommended_profile
 from app.services.database import Database
 from app.services.jobs import JobQueue, JobError
+from app.services.job_worker import JobWorker
+from app.services.job_handlers import daily_clip_pipeline_handler
 from app.services.media import VIDEO_SUFFIXES, probe_duration
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
@@ -38,6 +40,10 @@ def heading(text: str) -> QLabel:
     label = QLabel(text)
     label.setObjectName("pageTitle")
     return label
+
+class JobSignals(QObject):
+    event = Signal(str, object)
+
 
 class HighlightWorker(QThread):
     finished_analysis = Signal(object)
@@ -98,6 +104,15 @@ class MainWindow(QMainWindow):
         self.twitch_vods: list[dict] = []
         self.highlight_worker: HighlightWorker | None = None
         self.pipeline_worker = None
+        self.job_signals = JobSignals(self)
+        self.job_signals.event.connect(self._on_job_event)
+        self.job_worker = JobWorker(
+            self.job_queue,
+            {"daily_clip_pipeline": lambda job, context: daily_clip_pipeline_handler(
+                job, context, self.db, self.publish_queue
+            )},
+            on_event=lambda event, payload: self.job_signals.event.emit(event, payload),
+        )
         self.stack = QStackedWidget()
         self.nav_buttons: list[QPushButton] = []
         self._build_shell()
@@ -107,6 +122,7 @@ class MainWindow(QMainWindow):
         self.auth_timer.setInterval(500)
         self.auth_timer.timeout.connect(self._poll_twitch_auth)
         self.show_page(0)
+        self.job_worker.start()
 
     def _build_shell(self):
         root = QWidget(); root.setObjectName("root")
@@ -504,34 +520,68 @@ class MainWindow(QMainWindow):
         self.highlight_worker.start()
 
     def create_daily_batch_selected(self):
-        vod=self._selected_vod()
+        vod = self._selected_vod()
         if not vod:
-            QMessageBox.information(self,"Select a VOD","Choose a local recording in the library first."); return
-        if vod.get("source")!="local":
-            QMessageBox.information(self,"Local file required","Twitch entries are references. Import an authorized local recording first."); return
-        source=Path(vod["file_path"])
+            QMessageBox.information(self, "Select a VOD", "Choose a local recording in the library first.")
+            return
+        if vod.get("source") != "local":
+            QMessageBox.information(self, "Local file required",
+                                    "Twitch entries are references. Import an authorized local recording first.")
+            return
+        source = Path(vod["file_path"])
         if not source.is_file():
-            QMessageBox.warning(self,"File not found","The selected recording is no longer available."); return
-        if self.pipeline_worker and self.pipeline_worker.isRunning():
-            QMessageBox.information(self,"Pipeline running","VODRIFT is already creating a daily clip batch."); return
-        timezone=self.settings.get("posting_timezone","UTC")
+            QMessageBox.warning(self, "File not found", "The selected recording is no longer available.")
+            return
+        timezone = self.settings.get("posting_timezone", "UTC")
         try:
-            first=time.fromisoformat(self.settings.get("posting_time_1","12:00"))
-            second=time.fromisoformat(self.settings.get("posting_time_2","18:00"))
-            posting_day=datetime.now(ZoneInfo(timezone)).date()
+            first = time.fromisoformat(self.settings.get("posting_time_1", "12:00"))
+            second = time.fromisoformat(self.settings.get("posting_time_2", "18:00"))
+            posting_day = datetime.now(ZoneInfo(timezone)).date()
         except Exception as exc:
-            QMessageBox.warning(self,"Invalid schedule",str(exc)); return
-        output=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
-        self.db.record_processing(vod["id"], "daily_clip_pipeline", "running",
-                                  "Highlight analysis and vertical rendering started.", finished=False)
-        job_id = self.job_queue.enqueue("daily_clip_pipeline", {"vod_id": vod["id"], "source": str(source), "output": str(output)})
-        self.job_queue.start(job_id)
-        self.statusBar().showMessage("Analyzing VOD and rendering two vertical clips…")
-        self.pipeline_worker=PipelineWorker(source,output,self.publish_queue,posting_day,timezone,first,second,
-                                            bool(self.settings.get("use_speech_ai",False)))
-        self.pipeline_worker.finished_pipeline.connect(lambda items: self._daily_batch_ready(items, vod["id"], job_id))
-        self.pipeline_worker.failed_pipeline.connect(lambda message: self._daily_batch_failed(message, vod["id"], job_id))
-        self.pipeline_worker.start()
+            QMessageBox.warning(self, "Invalid schedule", str(exc))
+            return
+        output = Path(self.settings.get("output_directory", str(Path.home() / "Videos" / "VODRIFT")))
+        self.db.record_processing(
+            vod["id"], "daily_clip_pipeline", "running",
+            "Queued for background highlight analysis and vertical rendering.", finished=False
+        )
+        try:
+            job_id = self.job_queue.enqueue("daily_clip_pipeline", {
+                "vod_id": vod["id"],
+                "source": str(source),
+                "output": str(output),
+                "posting_day": posting_day.isoformat(),
+                "timezone": timezone,
+                "first_post": first.isoformat(),
+                "second_post": second.isoformat(),
+                "use_speech": bool(self.settings.get("use_speech_ai", False)),
+            })
+        except (JobError, OSError, ValueError) as exc:
+            self.db.record_processing(vod["id"], "daily_clip_pipeline", "failed", str(exc))
+            QMessageBox.warning(self, "Could not queue pipeline", str(exc))
+            return
+        self.statusBar().showMessage(f"Daily clip job #{job_id} queued. Processing in the background…")
+
+    def _on_job_event(self, event: str, payload: dict):
+        if event == "started":
+            self.statusBar().showMessage(f"Running background job #{payload.get('id', '?')}…")
+        elif event == "completed":
+            self.statusBar().showMessage(f"Job #{payload.get('id', '?')} completed. Clips are awaiting your approval.")
+            self.refresh_publish_queue()
+            self.refresh_clip_library()
+            QTimer.singleShot(7000, self.statusBar().clearMessage)
+        elif event == "failed":
+            job = payload.get("job", {})
+            error = payload.get("error", "Unknown background job error")
+            self.statusBar().showMessage(f"Job #{job.get('id', '?')} failed.")
+            QMessageBox.warning(self, "Background job failed", error)
+        elif event == "worker_error":
+            self.statusBar().showMessage("Background worker encountered an internal error.")
+
+    def closeEvent(self, event):
+        if getattr(self, "job_worker", None):
+            self.job_worker.stop(timeout=3.0)
+        super().closeEvent(event)
 
     def _daily_batch_ready(self, items, vod_id=None, job_id=None):
         if job_id is not None:
