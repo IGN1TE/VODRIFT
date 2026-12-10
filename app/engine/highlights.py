@@ -18,7 +18,7 @@ class Highlight:
     score: float
     reason: str
 
-def _extract_audio(source: Path, destination: Path) -> None:
+def _extract_audio(source: Path, destination: Path, max_seconds: int | None = None) -> None:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise HighlightError("FFmpeg is required for audio analysis. Install it and add it to PATH.")
@@ -125,3 +125,41 @@ def save_highlights(highlights: list[Highlight], destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps([asdict(item) for item in highlights], indent=2), encoding="utf-8")
     return destination
+
+def analyze_with_speech(source: Path, *, clip_seconds: float = 30.0,
+                        max_results: int = 12, model_size: str = "tiny",
+                        max_transcription_seconds: int = 1800) -> list[dict]:
+    """Combine audio-energy candidates with optional speech context and phrase signals.
+
+    This remains a heuristic ranking aid, not a gameplay classifier. Whisper is
+    loaded only when this function is explicitly called by the user.
+    """
+    candidates = analyze_audio(source, clip_seconds=clip_seconds, max_results=max_results)
+    if not candidates:
+        return []
+    segments = transcribe_optional(source, model_size=model_size,
+                                   max_seconds=max_transcription_seconds)
+    excitement_terms = {
+        "no way", "oh my god", "lets go", "let's go", "what", "how", "insane",
+        "bro", "holy", "clutch", "nice", "wow", "crazy", "are you serious",
+    }
+    enriched = []
+    for item in candidates:
+        matching = [segment for segment in segments
+                    if float(segment["end"]) >= item.start_seconds
+                    and float(segment["start"]) <= item.end_seconds]
+        snippets = [segment["text"] for segment in matching if segment.get("text")]
+        text = " ".join(snippets)
+        normalized = text.casefold()
+        hits = sorted(term for term in excitement_terms if term in normalized)
+        boost = min(18.0, 6.0 * len(hits))
+        enriched.append({
+            **asdict(item),
+            "score": round(min(100.0, item.score + boost), 1),
+            "transcript": text[:1200],
+            "signals": hits,
+            "reason": item.reason + ("; speech excitement cues: " + ", ".join(hits) if hits else "; speech context available"),
+        })
+    enriched.sort(key=lambda row: row["score"], reverse=True)
+    return enriched
+
