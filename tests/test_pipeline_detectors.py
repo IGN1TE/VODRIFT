@@ -41,6 +41,7 @@ class PipelineDetectorIntegrationTests(unittest.TestCase):
             self.assertEqual(len(clips), 2)
             self.assertEqual(clips[0]["start_seconds"], 0)
             self.assertEqual(clips[0]["detector_status"], {"unavailable": [], "errors": {}})
+            self.assertEqual(clips[0]["adaptive_recipe"]["zoom"], "emphasis")
             self.assertGreater(clips[0]["score"], clips[1]["score"])
 
 
