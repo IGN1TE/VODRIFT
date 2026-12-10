@@ -7,9 +7,13 @@ from app.services.job_handlers import daily_clip_pipeline_handler
 class FakeContext:
     def __init__(self):
         self.checked = False
+        self.progress_events = []
 
     def check_cancelled(self):
         self.checked = True
+
+    def progress(self, value, message=""):
+        self.progress_events.append((value, message))
 
 
 class FakeDatabase:
@@ -47,6 +51,8 @@ class JobHandlerTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[2], publishing_queue)
         self.assertEqual(run.call_args.args[4], "America/St_Johns")
         self.assertTrue(run.call_args.kwargs["use_speech"])
+        run.call_args.kwargs["on_progress"](50, "Rendering")
+        self.assertEqual(context.progress_events, [(50, "Rendering")])
         self.assertEqual(database.events[-1][0][1:3], ("daily_clip_pipeline", "completed"))
 
     def test_daily_pipeline_handler_rejects_incomplete_payload(self):
