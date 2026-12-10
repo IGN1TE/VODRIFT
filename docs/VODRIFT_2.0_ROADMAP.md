@@ -107,3 +107,12 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 4. Run/report CI for the exact latest commit; distinguish CI from physical-device and live-account testing.
 5. Keep all editing styles optional and user-selectable.
 6. Never claim model accuracy, live capture, publishing or updater reliability without corresponding validation.
+
+## Implementation log
+
+### December 10, 2026 — incremental foundations
+- Stage 0: integrated watched-folder controls and watcher lifecycle into the desktop Settings flow; added settings and watcher tests.
+- Stage 1: versioned detector evidence with finite-value validation and provenance-preserving merges.
+- Stage 1: added local SQLite creator profiles, editable preference JSON and creator-scoped feedback events. This is explicit feedback capture, not model training.
+- Stage 2B: added a deterministic explainable ranker using the existing candidate score plus overlapping detector evidence; creator signal weights are bounded and each result includes a score breakdown and reasons.
+- Focused tests added for profile isolation, feedback validation and ranking behavior. CI for the newest commit is pending; no real gameplay-model accuracy or PC smoke test is claimed.
