@@ -82,7 +82,6 @@ def layered_filter_graph(width: int = 1080, height: int = 1920, *,
         raise EditError("Invalid facecam margin.")
     if background == "blur":
         bg = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=20:10[bg]"
-        game = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease[game]"
     elif background == "solid":
         bg = f"color=c=black:s={width}x{height}[bg]"
         game = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease[game]"
@@ -90,6 +89,7 @@ def layered_filter_graph(width: int = 1080, height: int = 1920, *,
         bg = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}[bg]"
         game = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}[game]"
     if layout == "split":
+        game = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease[game]"
         half = height // 2
         return (bg + ";" + game + f";[game]scale={width}:{half}[game2];"
                 f"[1:v]scale={width}:{half}[face];[bg][game2]overlay=0:0[tmp];"
