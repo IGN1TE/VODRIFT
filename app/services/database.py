@@ -1,6 +1,7 @@
 """SQLite metadata database for local and Twitch VOD records."""
 from __future__ import annotations
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from app.config import APP_DIR
 
@@ -12,10 +13,14 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.initialize()
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self):
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            yield connection
+        finally:
+            connection.close()
 
     def initialize(self) -> None:
         with self.connect() as db:
