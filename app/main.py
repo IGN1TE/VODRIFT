@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from app.config import APP_DIR, load_settings, save_settings
 from app.hardware import detect_hardware, recommended_profile
 from app.services.database import Database
+from app.services.jobs import JobQueue, JobError
 from app.services.media import VIDEO_SUFFIXES, probe_duration
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
@@ -88,6 +89,8 @@ class MainWindow(QMainWindow):
         icon = ROOT / "assets" / "icons" / "vodrift.svg"
         if icon.exists(): self.setWindowIcon(QIcon(str(icon)))
         self.db = Database()
+        self.job_queue = JobQueue(APP_DIR / 'jobs.sqlite3')
+        self.recovered_jobs = self.job_queue.recover_interrupted()
         self.publish_queue = PublishingQueue(APP_DIR / 'publishing.sqlite3')
         self.settings = load_settings()
         self.hardware = detect_hardware()
@@ -521,14 +524,18 @@ class MainWindow(QMainWindow):
         output=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         self.db.record_processing(vod["id"], "daily_clip_pipeline", "running",
                                   "Highlight analysis and vertical rendering started.", finished=False)
+        job_id = self.job_queue.enqueue("daily_clip_pipeline", {"vod_id": vod["id"], "source": str(source), "output": str(output)})
+        self.job_queue.start(job_id)
         self.statusBar().showMessage("Analyzing VOD and rendering two vertical clips…")
         self.pipeline_worker=PipelineWorker(source,output,self.publish_queue,posting_day,timezone,first,second,
                                             bool(self.settings.get("use_speech_ai",False)))
-        self.pipeline_worker.finished_pipeline.connect(lambda items: self._daily_batch_ready(items, vod["id"]))
-        self.pipeline_worker.failed_pipeline.connect(lambda message: self._daily_batch_failed(message, vod["id"]))
+        self.pipeline_worker.finished_pipeline.connect(lambda items: self._daily_batch_ready(items, vod["id"], job_id))
+        self.pipeline_worker.failed_pipeline.connect(lambda message: self._daily_batch_failed(message, vod["id"], job_id))
         self.pipeline_worker.start()
 
-    def _daily_batch_ready(self, items, vod_id=None):
+    def _daily_batch_ready(self, items, vod_id=None, job_id=None):
+        if job_id is not None:
+            self.job_queue.complete(job_id, f"Rendered {len(items)} clip(s); awaiting approval.")
         if vod_id is not None:
             self.db.record_processing(vod_id, "daily_clip_pipeline", "completed",
                                       f"Rendered {len(items)} clip(s); all remain approval-gated.")
@@ -539,7 +546,9 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self,"Daily clips ready",
             "VODRIFT rendered two vertical clips and added them to today's schedule. Both require your approval before publishing.\n\n"+"\n".join(lines))
 
-    def _daily_batch_failed(self, message, vod_id=None):
+    def _daily_batch_failed(self, message, vod_id=None, job_id=None):
+        if job_id is not None:
+            self.job_queue.fail(job_id, message)
         if vod_id is not None:
             self.db.record_processing(vod_id, "daily_clip_pipeline", "failed", message)
         self.statusBar().clearMessage()
