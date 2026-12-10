@@ -18,6 +18,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "output_directory": str(Path.home() / "Videos" / "VODRIFT"),
     "auto_process": False,
     "max_parallel_jobs": 1,
+    "twitch_client_id": "",
 }
 
 def load_settings() -> dict[str, Any]:
