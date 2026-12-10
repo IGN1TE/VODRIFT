@@ -1,6 +1,7 @@
 """Composable, evidence-bearing highlight signals; no unvalidated gameplay claims."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
+import math
 from typing import Iterable
 
 @dataclass(frozen=True)
@@ -11,12 +12,48 @@ class Detection:
     confidence: float
     evidence: str
     source: str
+    detector_version: str = "1"
+    metadata: dict = field(default_factory=dict)
+
+    SCHEMA_VERSION = 1
 
     def __post_init__(self):
+        if not math.isfinite(self.start_seconds) or not math.isfinite(self.end_seconds):
+            raise ValueError("Detection timestamps must be finite numbers.")
         if self.start_seconds < 0 or self.end_seconds <= self.start_seconds:
             raise ValueError("Detection timestamps must form a positive interval.")
-        if not 0 <= self.confidence <= 1:
+        if not math.isfinite(self.confidence) or not 0 <= self.confidence <= 1:
             raise ValueError("Confidence must be between 0 and 1.")
+        if not self.kind.strip() or not self.source.strip() or not self.detector_version.strip():
+            raise ValueError("Detection kind, source and detector version are required.")
+        if not isinstance(self.metadata, dict):
+            raise ValueError("Detection metadata must be a dictionary.")
+
+    def to_dict(self) -> dict:
+        """Return a versioned, JSON-compatible evidence record."""
+        return {"schema_version": self.SCHEMA_VERSION, **asdict(self)}
+
+    @classmethod
+    def from_dict(cls, payload: dict) -> "Detection":
+        """Load supported evidence records and reject unknown schema versions."""
+        if not isinstance(payload, dict):
+            raise ValueError("Detection payload must be an object.")
+        version = payload.get("schema_version", 1)
+        if version != cls.SCHEMA_VERSION:
+            raise ValueError(f"Unsupported detection schema version: {version}")
+        required = {"start_seconds", "end_seconds", "kind", "confidence", "evidence", "source"}
+        if not required.issubset(payload):
+            raise ValueError("Detection payload is missing required evidence fields.")
+        return cls(
+            start_seconds=payload["start_seconds"],
+            end_seconds=payload["end_seconds"],
+            kind=payload["kind"],
+            confidence=payload["confidence"],
+            evidence=payload["evidence"],
+            source=payload["source"],
+            detector_version=payload.get("detector_version", "1"),
+            metadata=payload.get("metadata", {}),
+        )
 
 class Detector:
     """Interface for optional model-backed detectors."""
@@ -66,7 +103,8 @@ def merge_detections(groups: Iterable[Iterable[Detection]], *, overlap_seconds: 
         if merged and item.start_seconds <= merged[-1]["end_seconds"]+overlap_seconds:
             row=merged[-1]; row["end_seconds"]=max(row["end_seconds"],item.end_seconds)
             row["signals"].append({"kind":item.kind,"confidence":item.confidence,
-                                   "evidence":item.evidence,"source":item.source})
+                                   "evidence":item.evidence,"source":item.source,
+                                   "detector_version":item.detector_version,"metadata":item.metadata})
         else:
             merged.append({"start_seconds":item.start_seconds,"end_seconds":item.end_seconds,
                            "signals":[{"kind":item.kind,"confidence":item.confidence,
