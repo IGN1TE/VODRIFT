@@ -23,6 +23,7 @@ from app.engine.highlights import analyze_audio, HighlightError, save_highlights
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
 from app.editor.vertical import render_vertical_clip, EditError
 from app.pipeline import create_daily_clip_batch, PipelineError
+from app.services.updater import check_for_update, stage_windows_update, launch_staged_update, UpdateError, CURRENT_VERSION
 from app.ui.theme import APP_STYLE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -366,6 +367,14 @@ class MainWindow(QMainWindow):
         form.addRow("Processing profile",self.profile_combo); form.addRow("Clip output folder",wrapper)
         save=QPushButton("Save settings"); save.setObjectName("primary"); save.clicked.connect(self.save_preferences)
         layout.addWidget(card); layout.addWidget(save,alignment=Qt.AlignmentFlag.AlignLeft)
+        update_row=QHBoxLayout()
+        self.update_button=QPushButton("Check for updates")
+        self.update_button.clicked.connect(self.check_for_updates)
+        update_row.addWidget(self.update_button)
+        self.update_status=QLabel(f"Installed version: {CURRENT_VERSION}")
+        self.update_status.setObjectName("muted")
+        update_row.addWidget(self.update_status,1)
+        layout.addLayout(update_row)
         self.speech_ai_checkbox=QCheckBox("Use optional Whisper speech cues in automatic clip selection")
         self.speech_ai_checkbox.setChecked(bool(self.settings.get("use_speech_ai",False)))
         form.addRow("AI analysis",self.speech_ai_checkbox)
@@ -664,6 +673,36 @@ class MainWindow(QMainWindow):
     def choose_output(self):
         folder=QFileDialog.getExistingDirectory(self,"Choose output folder",self.output_edit.text())
         if folder:self.output_edit.setText(folder)
+
+    def check_for_updates(self):
+        self.update_button.setEnabled(False)
+        self.update_status.setText("Checking GitHub Releases…")
+        QApplication.processEvents()
+        try:
+            update=check_for_update()
+            if update is None:
+                self.update_status.setText(f"VODRIFT {CURRENT_VERSION} is up to date.")
+                QMessageBox.information(self,"No updates available","You're running the latest published VODRIFT release.")
+                return
+            self.update_status.setText(f"Update available: {update.version}")
+            answer=QMessageBox.question(
+                self,"VODRIFT update available",
+                f"Version {update.version} is available. Download and install it now?\n\n"
+                "VODRIFT will close during installation and reopen when the update finishes.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            launcher=stage_windows_update(update)
+            launch_staged_update(launcher)
+            QApplication.quit()
+        except UpdateError as exc:
+            self.update_status.setText("Update check/install failed.")
+            QMessageBox.warning(self,"VODRIFT update",str(exc))
+        finally:
+            if self.update_button:
+                self.update_button.setEnabled(True)
 
     def save_preferences(self):
         self.settings["profile"]=self.profile_combo.currentText()
