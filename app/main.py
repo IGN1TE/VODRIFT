@@ -16,7 +16,6 @@ from app.config import APP_DIR, load_settings, save_settings
 from app.hardware import detect_hardware, recommended_profile
 from app.services.database import Database
 from app.services.jobs import JobQueue, JobError
-from app.services.acquisition import sync_twitch_vods
 from app.services.media import VIDEO_SUFFIXES, probe_duration
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
@@ -683,7 +682,7 @@ class MainWindow(QMainWindow):
         try:
             client=TwitchClient(client_id); self.twitch_vods=client.get_my_vods(limit=50)
             # Discovery is automatic: persist metadata references as soon as Twitch archives are fetched.
-            sync_twitch_vods(client, self.db, limit=50)
+            [self.db.add_twitch_vod(vod) for vod in self.twitch_vods]
             self.refresh_library(); self.refresh_overview()
             self.twitch_table.setRowCount(len(self.twitch_vods))
             for i,vod in enumerate(self.twitch_vods):
