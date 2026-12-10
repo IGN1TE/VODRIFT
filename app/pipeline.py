@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable
 from app.engine.highlights import analyze_audio, transcribe_optional, HighlightError
 from app.engine.highlight_scoring import rank_highlights
+from app.engine.detector_adapters import DetectorRegistry
 from app.editor.vertical import render_vertical_clip, EditError
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
 
@@ -25,6 +26,7 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
                             clip_seconds: float = 30.0,
                             detections: list | None = None,
                             creator_preferences: dict | None = None,
+                            detector_registry: DetectorRegistry | None = None,
                             on_progress: Callable[[float, str], None] | None = None) -> list[dict]:
     """Create two best-effort vertical clips and queue them pending human approval.
 
@@ -57,6 +59,13 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
         candidates.sort(key=lambda item: item.score, reverse=True)
     if len(candidates) < 2:
         raise PipelineError("Fewer than two usable highlight candidates were found. No posts were scheduled.")
+    # Optional model adapters run only when the host explicitly supplies a registry.
+    # Missing models and individual adapter failures remain visible, not fatal.
+    detector_status = {"unavailable": [], "errors": {}}
+    if detector_registry is not None:
+        batch = detector_registry.run(str(source), context={"speech_segments": segments})
+        detections = list(detections or []) + list(batch.detections)
+        detector_status = {"unavailable": list(batch.unavailable), "errors": dict(batch.errors)}
     # The existing audio/transcript candidate score remains the baseline. Optional
     # detector evidence and active-creator preferences provide transparent boosts.
     candidate_rows = [
