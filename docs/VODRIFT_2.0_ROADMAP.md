@@ -132,3 +132,12 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Accepted evidence receives adapter name/version provenance and is returned in timestamp order.
 - Added deterministic unit tests for capability reporting, provenance, unavailable adapters, failures, invalid outputs and registry validation.
 - This is an integration contract only; no gameplay model is bundled, downloaded, or claimed accurate.
+
+
+### December 10, 2026 — detector pipeline and editing foundations
+- The daily clip pipeline now accepts an explicitly injected detector registry, runs available adapters against the local source, combines returned evidence with supplied evidence, and passes the merged evidence into explainable ranking.
+- Adapter availability and per-adapter failures are attached to each resulting clip record; one optional adapter failure does not abort the clip batch.
+- Added a deterministic integration test proving registry evidence changes candidate ordering without requiring a real model or GPU.
+- Added `app/services/edit_recipes.py`: creator-scoped declarative edit recipes, named variant groups, per-variant recipes/output paths/status, and creator ownership checks.
+- Added tests for recipe upserts, variant persistence, creator isolation and invalid settings/statuses.
+- These are service/pipeline foundations. The desktop facecam editor, actual render-variant UI, model-backed gameplay inference and measured classifier quality remain outstanding.
