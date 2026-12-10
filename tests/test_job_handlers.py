@@ -45,7 +45,7 @@ class JobHandlerTests(unittest.TestCase):
         self.assertIn("2 clip(s)", message)
         self.assertEqual(run.call_args.args[0].as_posix(), "/clips/source.mp4")
         self.assertEqual(run.call_args.args[2], publishing_queue)
-        self.assertEqual(run.call_args.kwargs["timezone"], "America/St_Johns")
+        self.assertEqual(run.call_args.args[4], "America/St_Johns")
         self.assertTrue(run.call_args.kwargs["use_speech"])
         self.assertEqual(database.events[-1][0][1:3], ("daily_clip_pipeline", "completed"))
 
