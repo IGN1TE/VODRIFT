@@ -150,3 +150,10 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - The daily clip pipeline now attaches each clip's adaptive recipe and detector availability/error status to its result record.
 - Added unit tests for learning thresholds, bounded proposals, explicit application, creator isolation, adaptive evidence suggestions, manual overrides and pipeline integration.
 - CI from the preceding detector/pipeline batch exposed a missing `detector_status` result field. The field is now included alongside the adaptive recipe and the integration test asserts both. The earlier run was not a pass; the corrected exact-head run must be checked before claiming validation.
+
+
+### December 10, 2026 — assistant safety boundary
+- Added a typed assistant command registry. Only explicitly registered commands can execute; each receives an active creator ID and a copied argument object.
+- Commands can require explicit confirmation. Command dispatch records creator, command, arguments and confirmation state through an optional audit callback.
+- No natural-language model, arbitrary shell, unrestricted filesystem access or direct publishing capability is included in this service.
+- Added tests for allowlisting, creator scoping, confirmation enforcement, argument validation and unsafe command rejection.
