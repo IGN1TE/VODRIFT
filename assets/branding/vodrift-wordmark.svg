@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-labelledby="title desc">
+  <title id="title">VODRIFT</title>
+  <desc id="desc">Minimal VODRIFT wordmark with white VOD lettering and purple RIFT lettering.</desc>
+  <defs><linearGradient id="violet" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#B45CFF"/><stop offset="1" stop-color="#6D28D9"/></linearGradient></defs>
+  <path d="M45 42h66l46 128 46-128h66L157 265 45 42Z" fill="url(#violet)"/>
+  <text x="320" y="190" font-family="Inter, Montserrat, Arial, sans-serif" font-size="142" font-weight="750" letter-spacing="7"><tspan fill="#F7F5FA">VOD</tspan><tspan fill="#9B4DFF">RIFT</tspan></text>
+</svg>
