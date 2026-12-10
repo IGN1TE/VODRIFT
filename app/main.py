@@ -1,7 +1,8 @@
 """VODRIFT Studio — Twitch VOD library and local clipping foundation."""
 from __future__ import annotations
 import re, sys, webbrowser
-from datetime import date, time
+from datetime import date, time, datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl, QThread, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
@@ -21,6 +22,7 @@ from app.engine.clipping import render_clip, ClipError, ffmpeg_available
 from app.engine.highlights import analyze_audio, HighlightError, save_highlights
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
 from app.editor.vertical import render_vertical_clip, EditError
+from app.pipeline import create_daily_clip_batch, PipelineError
 from app.ui.theme import APP_STYLE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,6 +53,30 @@ class HighlightWorker(QThread):
             self.failed_analysis.emit(str(exc))
 
 
+
+
+class PipelineWorker(QThread):
+    finished_pipeline = Signal(object)
+    failed_pipeline = Signal(str)
+
+    def __init__(self, source: Path, output: Path, queue: PublishingQueue,
+                 posting_day: date, timezone: str, first: time, second: time):
+        super().__init__()
+        self.source, self.output, self.queue = source, output, queue
+        self.posting_day, self.timezone = posting_day, timezone
+        self.first, self.second = first, second
+
+    def run(self):
+        try:
+            result = create_daily_clip_batch(
+                self.source, self.output, self.queue, self.posting_day,
+                self.timezone, first_post=self.first, second_post=self.second,
+            )
+            self.finished_pipeline.emit(result)
+        except (PipelineError, OSError, ValueError) as exc:
+            self.failed_pipeline.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -65,6 +91,7 @@ class MainWindow(QMainWindow):
         self.twitch_auth: TwitchAuth | None = None
         self.twitch_vods: list[dict] = []
         self.highlight_worker: HighlightWorker | None = None
+        self.pipeline_worker = None
         self.stack = QStackedWidget()
         self.nav_buttons: list[QPushButton] = []
         self._build_shell()
@@ -166,8 +193,9 @@ class MainWindow(QMainWindow):
         clip=QPushButton("Create clip"); clip.clicked.connect(self.create_clip_from_selection)
         vertical=QPushButton("Create vertical TikTok clip"); vertical.clicked.connect(self.create_vertical_clip_from_selection)
         analyze=QPushButton("Find highlights"); analyze.clicked.connect(self.analyze_selected_vod)
+        batch=QPushButton("Auto-create 2 daily clips"); batch.clicked.connect(self.create_daily_batch_selected)
         remove=QPushButton("Remove entry"); remove.clicked.connect(self.remove_selected)
-        for w in (self.search,add,open_btn,clip,vertical,analyze,remove): tools.addWidget(w,1 if w is self.search else 0)
+        for w in (self.search,add,open_btn,clip,vertical,analyze,batch,remove): tools.addWidget(w,1 if w is self.search else 0)
         layout.addLayout(tools)
         self.table=QTableWidget(0,5); self.table.setHorizontalHeaderLabels(["Title","Source","Duration","Size","Location"])
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -285,8 +313,9 @@ class MainWindow(QMainWindow):
             first=time.fromisoformat(self.post_first.text().strip())
             second=time.fromisoformat(self.post_second.text().strip())
             timezone=self.post_timezone.text().strip()
+            posting_day=datetime.now(ZoneInfo(timezone)).date()
             ids=schedule_two_daily(self.publish_queue,[Path(path) for path in paths],
-                                   date.today(),timezone,first,second)
+                                   posting_day,timezone,first,second)
             self.settings["posting_timezone"]=timezone
             self.settings["posting_time_1"]=first.strftime("%H:%M")
             self.settings["posting_time_2"]=second.strftime("%H:%M")
@@ -428,6 +457,43 @@ class MainWindow(QMainWindow):
         self.highlight_worker.finished_analysis.connect(lambda results: self._highlights_ready(source, results))
         self.highlight_worker.failed_analysis.connect(self._highlights_failed)
         self.highlight_worker.start()
+
+    def create_daily_batch_selected(self):
+        vod=self._selected_vod()
+        if not vod:
+            QMessageBox.information(self,"Select a VOD","Choose a local recording in the library first."); return
+        if vod.get("source")!="local":
+            QMessageBox.information(self,"Local file required","Twitch entries are references. Import an authorized local recording first."); return
+        source=Path(vod["file_path"])
+        if not source.is_file():
+            QMessageBox.warning(self,"File not found","The selected recording is no longer available."); return
+        if self.pipeline_worker and self.pipeline_worker.isRunning():
+            QMessageBox.information(self,"Pipeline running","VODRIFT is already creating a daily clip batch."); return
+        timezone=self.settings.get("posting_timezone","UTC")
+        try:
+            first=time.fromisoformat(self.settings.get("posting_time_1","12:00"))
+            second=time.fromisoformat(self.settings.get("posting_time_2","18:00"))
+            posting_day=datetime.now(ZoneInfo(timezone)).date()
+        except Exception as exc:
+            QMessageBox.warning(self,"Invalid schedule",str(exc)); return
+        output=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        self.statusBar().showMessage("Analyzing VOD and rendering two vertical clips…")
+        self.pipeline_worker=PipelineWorker(source,output,self.publish_queue,posting_day,timezone,first,second)
+        self.pipeline_worker.finished_pipeline.connect(self._daily_batch_ready)
+        self.pipeline_worker.failed_pipeline.connect(self._daily_batch_failed)
+        self.pipeline_worker.start()
+
+    def _daily_batch_ready(self, items):
+        self.statusBar().clearMessage()
+        self.refresh_publish_queue()
+        self.refresh_clip_library()
+        lines=[f"Queue #{item['queue_id']}: {item['start_seconds']:.0f}s–{item['end_seconds']:.0f}s · score {item['score']:.0f}/100" for item in items]
+        QMessageBox.information(self,"Daily clips ready",
+            "VODRIFT rendered two vertical clips and added them to today's schedule. Both require your approval before publishing.\n\n"+"\n".join(lines))
+
+    def _daily_batch_failed(self, message):
+        self.statusBar().clearMessage()
+        QMessageBox.warning(self,"Daily clip pipeline failed",message)
 
     def _highlights_ready(self, source: Path, results):
         self.statusBar().clearMessage()
