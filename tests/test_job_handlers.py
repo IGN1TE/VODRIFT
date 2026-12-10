@@ -53,6 +53,20 @@ class JobHandlerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             daily_clip_pipeline_handler({"payload": {}}, FakeContext(), FakeDatabase(), object())
 
+
+    def test_daily_pipeline_handler_records_invalid_schedule_failure(self):
+        database = FakeDatabase()
+        job = {"payload": {
+            "vod_id": 10,
+            "source": "/clips/source.mp4",
+            "output": "/clips/output",
+            "posting_day": "not-a-date",
+            "timezone": "UTC",
+        }}
+        with self.assertRaisesRegex(ValueError, "Invalid isoformat"):
+            daily_clip_pipeline_handler(job, FakeContext(), database, object())
+        self.assertEqual(database.events[-1][0][1:3], ("daily_clip_pipeline", "failed"))
+
     def test_daily_pipeline_handler_records_failure(self):
         database = FakeDatabase()
         job = {"payload": {
