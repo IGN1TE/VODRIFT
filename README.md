@@ -24,7 +24,7 @@ VODRIFT is a Windows-first creator studio for turning long gaming streams into s
 ## Windows quick start
 Double-click **run_windows.bat**, or follow [Installation](docs/INSTALLATION.md).
 
-A Windows test build can be generated with `scripts/build_windows.ps1`. GitHub Actions also builds a Windows test package and uploads it as a 14-day artifact when the workflow runs.
+A Windows test build can be generated with `scripts/build_windows.ps1`. GitHub Actions also builds a Windows test package and uploads it as a 14-day artifact. Tagged GitHub Releases publish a `VODRIFT-Windows.zip` package. Packaged Windows builds include a **Settings → Check for updates** action that checks the latest stable GitHub Release, verifies the asset SHA-256 digest, stages the update, closes VODRIFT, swaps the app folder and relaunches. Updates are not installed from untrusted Actions artifacts.
 
 ## Twitch setup
 Register a Twitch Developer app as a **Public** client and set its redirect URL to `http://localhost:17563`. Paste its Client ID into VODRIFT's Twitch page. See [Twitch setup](docs/TWITCH_SETUP.md).
