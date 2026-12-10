@@ -10,7 +10,8 @@ from app.services.resource_guard import processing_limits,require_free_space,Res
 
 class ExtendedServicesTests(unittest.TestCase):
  def test_chat_spike_and_evidence_preservation(self):
-  messages=[{"offset_seconds":i*.2,"text":"wow"} for i in range(10)]
+  messages=[{"offset_seconds":float(i*6),"text":"chat"} for i in range(10)]
+  messages += [{"offset_seconds":58+i*.15,"text":"wow"} for i in range(10)]
   found=chat_spike_detections(messages,window_seconds=3,minimum_messages=5)
   self.assertTrue(found); self.assertEqual(found[0].kind,"chat_spike")
   merged=merge_detections([[found[0]]]); self.assertEqual(merged[0]["signals"][0]["source"],"twitch_chat")
