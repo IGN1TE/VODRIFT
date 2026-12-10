@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QComboBox, QStackedWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView,
-    QFormLayout, QInputDialog,
+    QFormLayout, QInputDialog, QCheckBox,
 )
 from app.config import APP_DIR, load_settings, save_settings
 from app.hardware import detect_hardware, recommended_profile
@@ -60,17 +60,19 @@ class PipelineWorker(QThread):
     failed_pipeline = Signal(str)
 
     def __init__(self, source: Path, output: Path, queue: PublishingQueue,
-                 posting_day: date, timezone: str, first: time, second: time):
+                 posting_day: date, timezone: str, first: time, second: time, use_speech: bool = False):
         super().__init__()
         self.source, self.output, self.queue = source, output, queue
         self.posting_day, self.timezone = posting_day, timezone
         self.first, self.second = first, second
+        self.use_speech = use_speech
 
     def run(self):
         try:
             result = create_daily_clip_batch(
                 self.source, self.output, self.queue, self.posting_day,
                 self.timezone, first_post=self.first, second_post=self.second,
+                use_speech=self.use_speech,
             )
             self.finished_pipeline.emit(result)
         except (PipelineError, OSError, ValueError) as exc:
@@ -364,7 +366,10 @@ class MainWindow(QMainWindow):
         form.addRow("Processing profile",self.profile_combo); form.addRow("Clip output folder",wrapper)
         save=QPushButton("Save settings"); save.setObjectName("primary"); save.clicked.connect(self.save_preferences)
         layout.addWidget(card); layout.addWidget(save,alignment=Qt.AlignmentFlag.AlignLeft)
-        tip=QLabel("Lite is CPU-first and conservative. Balanced is the general default. Performance is intended for systems with more memory and a supported GPU.")
+        self.speech_ai_checkbox=QCheckBox("Use optional Whisper speech cues in automatic clip selection")
+        self.speech_ai_checkbox.setChecked(bool(self.settings.get("use_speech_ai",False)))
+        form.addRow("AI analysis",self.speech_ai_checkbox)
+        tip=QLabel("Lite is CPU-first and conservative. Whisper speech cues require the optional faster-whisper package and download a model on first use.")
         tip.setObjectName("muted"); tip.setWordWrap(True); layout.addWidget(tip); layout.addStretch(1)
         return page
 
@@ -478,7 +483,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self,"Invalid schedule",str(exc)); return
         output=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         self.statusBar().showMessage("Analyzing VOD and rendering two vertical clips…")
-        self.pipeline_worker=PipelineWorker(source,output,self.publish_queue,posting_day,timezone,first,second)
+        self.pipeline_worker=PipelineWorker(source,output,self.publish_queue,posting_day,timezone,first,second,
+                                            bool(self.settings.get("use_speech_ai",False)))
         self.pipeline_worker.finished_pipeline.connect(self._daily_batch_ready)
         self.pipeline_worker.failed_pipeline.connect(self._daily_batch_failed)
         self.pipeline_worker.start()
@@ -662,6 +668,7 @@ class MainWindow(QMainWindow):
     def save_preferences(self):
         self.settings["profile"]=self.profile_combo.currentText()
         self.settings["output_directory"]=self.output_edit.text().strip()
+        self.settings["use_speech_ai"]=self.speech_ai_checkbox.isChecked()
         save_settings(self.settings); self.stat_profile.value_label.setText(self.settings["profile"])
         QMessageBox.information(self,"Settings saved","Your VODRIFT settings have been saved.")
 
