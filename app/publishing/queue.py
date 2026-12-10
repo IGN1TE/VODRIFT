@@ -94,10 +94,22 @@ class PublishingQueue:
             if cur.rowcount != 1:
                 raise QueueError("Clip must be approved before publishing.")
 
-    def mark_published(self, item_id: int, publish_id: str) -> None:
+    def set_publish_id(self, item_id: int, publish_id: str) -> None:
+        """Persist TikTok's asynchronous publish ID without claiming completion."""
         with self._connect() as db:
-            db.execute("UPDATE publish_queue SET status='published',publish_id=?,last_error=NULL WHERE id=? AND status='publishing'",
-                       (publish_id, item_id))
+            cur = db.execute("UPDATE publish_queue SET publish_id=?,last_error=NULL WHERE id=? AND status='publishing'",
+                             (publish_id, item_id))
+            if cur.rowcount != 1:
+                raise QueueError("Queue item is not in the publishing state.")
+
+    def mark_published(self, item_id: int, publish_id: str | None = None) -> None:
+        with self._connect() as db:
+            if publish_id:
+                db.execute("UPDATE publish_queue SET status='published',publish_id=?,last_error=NULL WHERE id=? AND status='publishing'",
+                           (publish_id, item_id))
+            else:
+                db.execute("UPDATE publish_queue SET status='published',last_error=NULL WHERE id=? AND status='publishing'",
+                           (item_id,))
 
     def mark_failed(self, item_id: int, message: str) -> None:
         with self._connect() as db:
