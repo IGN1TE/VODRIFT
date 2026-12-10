@@ -61,3 +61,80 @@ def render_vertical_clip(source: Path, destination: Path, start_seconds: float,
         return destination
     finally:
         temp_dir.cleanup()
+
+def layered_filter_graph(width: int = 1080, height: int = 1920, *,
+                        layout: str = "floating", background: str = "blur",
+                        facecam_width: int = 420, margin: int = 48) -> str:
+    """Return a validated FFmpeg filter graph for gameplay plus a separate facecam input.
+
+    Inputs: [0:v] gameplay, [1:v] facecam. Supported layouts are floating and split.
+    Circular masking and animated templates are intentionally left to a later editor pass.
+    """
+    if width <= 0 or height <= 0 or width % 2 or height % 2:
+        raise EditError("Output dimensions must be positive even numbers.")
+    if layout not in {"floating", "split"}:
+        raise EditError("Layout must be floating or split.")
+    if background not in {"blur", "solid", "zoom"}:
+        raise EditError("Background must be blur, solid or zoom.")
+    if facecam_width < 160 or facecam_width > width - margin * 2:
+        raise EditError("Facecam width is outside the supported range.")
+    if margin < 0 or margin * 2 >= min(width, height):
+        raise EditError("Invalid facecam margin.")
+    if background == "blur":
+        bg = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=20:10[bg]"
+        game = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease[game]"
+    elif background == "solid":
+        bg = f"color=c=black:s={width}x{height}[bg]"
+        game = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease[game]"
+    else:
+        bg = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}[bg]"
+        game = f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}[game]"
+    if layout == "split":
+        half = height // 2
+        return (bg + ";" + game + f";[game]scale={width}:{half}[game2];"
+                f"[1:v]scale={width}:{half}[face];[bg][game2]overlay=0:0[tmp];"
+                f"[tmp][face]overlay=0:{half},format=yuv420p")
+    face_h = int(facecam_width * 9 / 16)
+    x, y = width - facecam_width - margin, margin
+    return (bg + ";" + game + f";[game]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+            f"[1:v]scale={facecam_width}:{face_h}[face];[bg][fg]overlay=(W-w)/2:(H-h)/2[tmp];"
+            f"[tmp][face]overlay={x}:{y},format=yuv420p")
+
+def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
+                                 start_seconds: float, duration_seconds: float, *,
+                                 layout: str = "floating", background: str = "blur",
+                                 captions: list[dict] | None = None,
+                                 width: int = 1080, height: int = 1920,
+                                 preset: str = "veryfast", crf: int = 21) -> Path:
+    """Render gameplay and a separate facecam recording as independent video layers."""
+    source, facecam, destination = Path(source), Path(facecam), Path(destination)
+    ffmpeg = shutil.which("ffmpeg")
+    if not source.is_file() or not facecam.is_file():
+        raise EditError("Gameplay and facecam source files must both exist.")
+    if not ffmpeg:
+        raise EditError("FFmpeg is required and must be available on PATH.")
+    if start_seconds < 0 or duration_seconds <= 0:
+        raise EditError("Clip start must be zero or greater and duration must be positive.")
+    graph = layered_filter_graph(width, height, layout=layout, background=background)
+    temp = tempfile.TemporaryDirectory(prefix="vodrift-layered-")
+    try:
+        filters = graph
+        if captions:
+            srt = write_srt(captions, Path(temp.name) / "captions.srt")
+            escaped = str(srt.resolve()).replace("\\\\", "/").replace(":", "\\:")
+            filters += f",subtitles='{escaped}'"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        command = [ffmpeg, "-hide_banner", "-y", "-ss", str(start_seconds), "-i", str(source),
+                   "-ss", str(start_seconds), "-i", str(facecam), "-t", str(duration_seconds),
+                   "-filter_complex", filters, "-map", "[outv]" if "[outv]" in filters else "0:v:0",
+                   "-map", "0:a?", "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
+                   "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(destination)]
+        # The graph's final overlay is labeled explicitly for a stable map target.
+        command[command.index("-filter_complex") + 1] = filters.replace("format=yuv420p", "format=yuv420p[outv]")
+        result = subprocess.run(command, capture_output=True, text=True,
+                                timeout=max(240, int(duration_seconds * 12)), check=False)
+        if result.returncode != 0 or not destination.exists():
+            raise EditError((result.stderr or "FFmpeg could not render layered vertical video.")[-1800:])
+        return destination
+    finally:
+        temp.cleanup()
