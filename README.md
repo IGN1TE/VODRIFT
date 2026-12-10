@@ -2,63 +2,47 @@
 
 **Your stream. In motion.**
 
-VODRIFT is a Windows-first creator studio for turning long gaming streams into polished short-form videos. The project is designed around local-first processing, hardware-aware AI workloads, and official platform integrations.
+VODRIFT is a Windows-first creator studio for turning long gaming streams into polished short-form videos. It is designed around local-first processing, hardware-aware workloads, and official platform integrations.
 
-> Status: early development — Phase 1 (desktop foundation) is the first milestone. Features described in the roadmap are planned, not yet implemented.
+> Status: Phase 1 desktop foundation is implemented in the repository. Twitch importing, AI highlight detection, clip editing, and social publishing remain planned future phases.
 
-## Product goals
+## Phase 1 features
+- Dark-purple PySide6 desktop dashboard and sidebar navigation.
+- Local VOD importing for MP4, MKV, MOV, AVI, WebM, M4V, and TS files.
+- SQLite-backed library with search, duration and file-size metadata.
+- Open a recording with the operating system's default video player.
+- Remove a library entry without deleting or moving the original video.
+- CPU, memory, and NVIDIA GPU detection.
+- Auto, Lite, Balanced, and Performance profile selection.
+- Persistent settings and configurable clip output folder.
+- Optional FFprobe duration detection; importing still works when FFmpeg is absent.
 
-- Import local recordings and, later, Twitch VODs.
-- Find compelling moments using audio, speech, and gameplay signals.
-- Create vertical clips with captions and creator-aware framing.
-- Let creators review and edit clips before publishing.
-- Schedule approved content for TikTok, YouTube Shorts, and Instagram Reels.
-- Prefer free/open-source local processing where practical, with Lite mode for modest PCs.
-
-## Phase 1 scope
-
-1. Windows desktop shell and VODRIFT visual identity.
-2. Hardware detection and Lite/Balanced/Performance profiles.
-3. Settings persistence.
-4. Local video import and a searchable VOD library.
-5. SQLite-backed local metadata.
-
-AI highlight detection, platform OAuth, publishing, and installer packaging are later milestones. Do not treat them as available until implemented and tested.
-
-## Technology direction
-
-- Python 3.11+
-- PySide6 for the desktop UI
-- FFmpeg for media probing and video processing
-- SQLite for local metadata
-- PyTorch / Whisper as optional later AI dependencies
-
-The app should remain usable without a CUDA-capable GPU. Heavy AI dependencies should be optional and loaded only by the features that need them.
-
-## Getting started
-
+## Run on Windows
 1. Install Python 3.11 or newer.
-2. Install FFmpeg and ensure `ffmpeg` and `ffprobe` are on PATH.
-3. Create a virtual environment: `python -m venv .venv`
-4. Activate it and install dependencies: `python -m pip install -r requirements.txt`
-5. Run: `python -m app.main`
+2. Optional: install FFmpeg and ensure ffmpeg and ffprobe are on PATH.
+3. Create a virtual environment: python -m venv .venv
+4. Activate it and install dependencies: python -m pip install -r requirements.txt
+5. Launch: python -m app.main
 
-See [Installation](docs/INSTALLATION.md) for Windows instructions and troubleshooting.
+## Tests
+Run: python -m unittest discover -s tests -v
 
-## Project documentation
+## Roadmap
+- Phase 1: desktop foundation, local library, settings and hardware profiles.
+- Phase 2: Twitch OAuth and VOD retrieval.
+- Phase 3: audio/speech/gameplay analysis and AI highlight ranking.
+- Phase 4: vertical editing, captions, facecam-aware layouts and clip review.
+- Phase 5: official TikTok, YouTube Shorts and Instagram publishing integrations.
+- Phase 6: analytics, installer, updates and compatibility testing.
 
-- [Roadmap](docs/ROADMAP.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Installation](docs/INSTALLATION.md)
-- [Contributing](docs/CONTRIBUTING.md)
+## Technology
+Python 3.11+, PySide6, SQLite, psutil, and FFmpeg/FFprobe (optional for Phase 1). AI dependencies will be optional and lazy-loaded so modest PCs can use Lite mode.
 
-## Privacy and security principles
-
-- Never commit OAuth tokens, API secrets, cookies, or personal VOD files.
-- Store credentials using the operating system's secure credential store when integrations are implemented.
-- Use official platform APIs and respect each platform's developer review, consent, and publishing requirements.
-- Keep local media processing local by default; clearly disclose any future cloud processing.
+## Privacy and safety
+- Local media is not uploaded by the Phase 1 application.
+- VODRIFT stores media paths and metadata; it does not alter or delete source recordings.
+- Never commit OAuth tokens, API secrets, cookies, or private VOD files.
+- Future integrations should use official platform APIs and secure OS credential storage.
 
 ## License
-
 A license has not been selected yet. Until one is added, standard copyright applies and reuse is not automatically permitted.
