@@ -102,7 +102,7 @@ class TikTokClient:
                 raise TikTokError("TikTok did not return an upload URL and publish ID.")
             self._upload_file(video, upload_url, chunk_size)
             # Remain 'publishing' until status polling confirms the final state.
-            queue.mark_published(item_id, publish_id)
+            queue.set_publish_id(item_id, publish_id)
             return publish_id
         except Exception as exc:
             queue.mark_failed(item_id, str(exc))
@@ -135,3 +135,15 @@ class TikTokClient:
     def publish_status(self, publish_id: str) -> dict[str, Any]:
         result = self._json_request("/v2/post/publish/status/fetch/", {"publish_id": publish_id})
         return result.get("data", {})
+
+    def sync_queue_status(self, queue: PublishingQueue, item_id: int) -> dict[str, Any]:
+        item = next((row for row in queue.list_items() if int(row["id"]) == item_id), None)
+        if not item or item.get("status") != "publishing" or not item.get("publish_id"):
+            raise QueueError("Queue item has no active TikTok publish operation.")
+        status = self.publish_status(item["publish_id"])
+        state = str(status.get("status", "")).upper()
+        if state == "PUBLISH_COMPLETE":
+            queue.mark_published(item_id)
+        elif state in {"FAILED", "PUBLISH_ERROR"}:
+            queue.mark_failed(item_id, status.get("fail_reason", "TikTok reported a publishing failure."))
+        return status
