@@ -96,7 +96,7 @@ def layered_filter_graph(width: int = 1080, height: int = 1920, *,
                 f"[tmp][face]overlay=0:{half},format=yuv420p")
     face_h = int(facecam_width * 9 / 16)
     x, y = width - facecam_width - margin, margin
-    return (bg + ";" + game + f";[game]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+    return (bg + f";[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
             f"[1:v]scale={facecam_width}:{face_h}[face];[bg][fg]overlay=(W-w)/2:(H-h)/2[tmp];"
             f"[tmp][face]overlay={x}:{y},format=yuv420p")
 
@@ -122,7 +122,7 @@ def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
         if captions:
             srt = write_srt(captions, Path(temp.name) / "captions.srt")
             escaped = str(srt.resolve()).replace("\\\\", "/").replace(":", "\\:")
-            filters += f",subtitles='{escaped}'"
+            filters = filters.replace(",format=yuv420p", f",subtitles='{escaped}',format=yuv420p")
         destination.parent.mkdir(parents=True, exist_ok=True)
         command = [ffmpeg, "-hide_banner", "-y", "-ss", str(start_seconds), "-i", str(source),
                    "-ss", str(start_seconds), "-i", str(facecam), "-t", str(duration_seconds),
