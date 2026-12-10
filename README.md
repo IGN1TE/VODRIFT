@@ -4,20 +4,22 @@
 
 VODRIFT is a Windows-first creator studio for turning long gaming streams into short-form videos. It prioritizes local processing, hardware-aware workloads and official platform integrations.
 
-> Status: desktop foundation, Twitch VOD discovery, basic local clipping and a first audio-activity highlight detector are in active development. AI gameplay understanding, vertical editing and social publishing remain future milestones.
+> Status: the desktop app includes Twitch VOD discovery, local media import, audio-based candidate detection, basic trimming, vertical 9:16 rendering, and an approval-first two-post queue. TikTok account authorization and live publishing still require developer-app setup and further integration; the end-to-end pipeline is not yet production-ready.
 
 ## Current features
-- PySide6 dashboard with Overview, VOD Library, Twitch, Clip Studio, Hardware and Settings pages.
+- PySide6 dashboard with Overview, VOD Library, Twitch, Clip Studio, Hardware, Publishing and Settings pages.
 - Import local MP4, MKV, MOV, AVI, WebM, M4V and TS recordings.
-- SQLite-backed library with search and metadata.
+- SQLite-backed VOD library with search and metadata.
 - Twitch PKCE OAuth connection and archived VOD discovery through the official Helix API.
 - Add Twitch VOD references to the library and open their Twitch watch page.
-- Basic FFmpeg trim workflow for local recordings (H.264/AAC MP4).
-- Audio-activity highlight candidate detection with timestamped scores and JSON reports.
-- Optional faster-whisper CPU transcription add-on; not installed by default.
+- Basic FFmpeg trim workflow and 9:16 vertical H.264/AAC rendering.
+- Optional SRT caption burn-in for vertical renders.
+- Audio-activity highlight candidates with timestamped heuristic scores.
+- Optional faster-whisper speech recognition and phrase-cue scoring; not installed by default.
+- Approval-first publishing queue with configurable timezone and two daily schedule slots.
+- TikTok Content Posting API client with explicit queue approval gate, upload and asynchronous status lookup.
 - CPU, memory and NVIDIA GPU detection with Auto/Lite/Balanced/Performance profiles.
-- Persistent settings and configurable clip output folder.
-- Tokens stored through the operating system credential store using keyring.
+- Persistent settings and configurable output folder. Twitch/TikTok access tokens use the OS credential store.
 
 ## Windows quick start
 Double-click **run_windows.bat**, or follow [Installation](docs/INSTALLATION.md).
@@ -30,9 +32,16 @@ Register a Twitch Developer app as a **Public** client and set its redirect URL 
 Twitch Helix provides VOD metadata and watch URLs, not a general VOD file download endpoint. VODRIFT imports Twitch references; local files are required for clipping.
 
 ## Highlight detection
-Select a local recording in VOD Library and choose **Find highlights**. VODRIFT analyzes audio energy and peaks, then saves ranked candidate timestamps to a JSON report in the configured output folder. This is a baseline signal detector, not a guarantee that a moment is entertaining or a kill/clutch.
+Select a local recording in VOD Library and choose **Find highlights**. VODRIFT analyzes audio energy and peaks. Optional faster-whisper can add transcript context and simple excitement phrase cues. These remain heuristics: they do not yet identify kills, clutches or jokes reliably.
 
-Optional speech recognition can be installed separately with `pip install -r requirements-optional-ai.txt`. The Whisper model downloads on first use when enabled by a future workflow; it is not required to launch VODRIFT.
+Install optional speech recognition with `pip install -r requirements-optional-ai.txt`. The model downloads on first use when explicitly enabled; it is not required to launch VODRIFT.
+
+## Vertical editing and publishing queue
+Use **Create vertical TikTok clip** from the VOD Library to render a 9:16 crop. The editor engine can burn SRT captions when transcript segments are supplied. The Publishing page lets you choose two rendered MP4s, set an IANA timezone and two daily times, then queue them. Every new queue item starts as `pending_approval`; the user must approve each clip before it can enter the TikTok publishing client.
+
+The TikTok client implements the Content Posting API direct-post upload/status flow. It requires an authorized access token with the approved `video.publish` scope. TikTok requires creator-info privacy options to be queried and respected; unaudited developer clients are restricted to private visibility. VODRIFT does not embed developer secrets. A complete in-app TikTok OAuth authorization flow and unattended background scheduler are still outstanding.
+
+See [Publishing setup](docs/PUBLISHING.md).
 
 ## Tests
 Run `python -m unittest discover -s tests -v`.
@@ -44,16 +53,17 @@ Run `python -m unittest discover -s tests -v`.
 - [Twitch setup](docs/TWITCH_SETUP.md)
 - [Clip Studio](docs/CLIP_STUDIO.md)
 - [Highlight detection](docs/HIGHLIGHTS.md)
+- [Publishing](docs/PUBLISHING.md)
 
 ## Technology
-Python 3.11+, PySide6, SQLite, psutil, keyring and FFmpeg/FFprobe. AI packages remain optional so Lite mode can support modest PCs.
+Python 3.11+, PySide6, SQLite, psutil, keyring, tzdata and FFmpeg/FFprobe. AI packages remain optional so Lite mode can support modest PCs.
 
 ## Privacy and security
-- Twitch tokens are not stored in project settings or committed to Git.
+- Platform access tokens are stored through the operating system credential store, never in project settings or Git.
 - Never commit OAuth tokens, API secrets, cookies or private VOD files.
 - Local analysis and clip rendering do not upload source media.
 - The app does not modify or delete source recordings.
-- Future social publishing integrations must use official platform APIs and respect approval requirements.
+- Platform publishing requires explicit creator approval and platform API permission.
 
 ## License
 A license has not been selected yet. Until one is added, standard copyright applies and reuse is not automatically permitted.
