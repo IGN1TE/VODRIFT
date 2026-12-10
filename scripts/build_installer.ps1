@@ -3,7 +3,7 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 
 $AppVersion = if ($env:VODRIFT_VERSION) { $env:VODRIFT_VERSION } else { "0.2.0" }
 $IsccCandidates = @(
-    "$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe",
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
     "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
 )
 $Iscc = $IsccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
