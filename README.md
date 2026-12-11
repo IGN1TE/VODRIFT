@@ -4,7 +4,7 @@
 
 VODRIFT is a Windows-first creator studio for turning long gaming streams into short-form videos. It prioritizes local processing, hardware-aware workloads and official platform integrations.
 
-> Status: the desktop app includes Twitch VOD discovery, local media import, audio-based candidate detection, basic trimming, vertical 9:16 rendering, and an approval-first two-post queue. TikTok desktop OAuth with PKCE and automatic refresh-token rotation is integrated; live publishing still requires developer-app approval and an authorized-account smoke test. The end-to-end pipeline is not yet production-ready.
+> Status: the desktop app includes Twitch VOD discovery, local media import, audio-based candidate detection, basic trimming, vertical 9:16 rendering, and an approval-first two-post queue. Local clipping and export work without Twitch or TikTok developer accounts. TikTok API publishing is an optional advanced integration and still requires developer-app approval; the normal workflow is to upload exported MP4s manually. The end-to-end pipeline is not yet production-ready.
 
 ## Current features
 - PySide6 dashboard with Overview, VOD Library, Twitch, Clip Studio, Hardware, Publishing and Settings pages.
@@ -28,7 +28,7 @@ Double-click **run_windows.bat**, or follow [Installation](docs/INSTALLATION.md)
 A Windows test build can be generated with `scripts/build_windows.ps1`, followed by `scripts/build_installer.ps1` (Inno Setup 6 required). GitHub Actions builds both a portable ZIP and a per-user `VODRIFT-Setup.exe` test installer and uploads them as a 14-day artifact. Tagged GitHub Releases publish both `VODRIFT-Windows.zip` (the verified in-app update payload) and `VODRIFT-Setup.exe` (the first-install installer). The installer targets `%LOCALAPPDATA%\\Programs\\VODRIFT`, creates Start Menu shortcuts, optionally creates a desktop shortcut, and does not remove user settings or media on uninstall. Packaged Windows builds include a **Settings → Check for updates** action that checks the latest stable GitHub Release, verifies the ZIP SHA-256 digest, stages the update, closes VODRIFT, swaps the app folder and relaunches. Updates are not installed from untrusted Actions artifacts. The installer and update flow still require a real Windows install/update/uninstall smoke test.
 
 ## Twitch setup
-Register a Twitch Developer app as a **Public** client and set its redirect URL to `http://localhost:17563`. Paste its Client ID into VODRIFT's Twitch page. See [Twitch setup](docs/TWITCH_SETUP.md).
+A packaged VODRIFT release is designed to use a shared public Twitch app, so everyday streamers do **not** need their own developer account. They simply connect their Twitch account in the browser. Developers running from source may need to configure an app Client ID. See [Twitch setup](docs/TWITCH_SETUP.md).
 
 Twitch Helix provides VOD metadata and watch URLs, not a general VOD file download endpoint. VODRIFT imports Twitch references; local files are required for clipping.
 
@@ -40,7 +40,7 @@ Install optional speech recognition with `pip install -r requirements-optional-a
 ## Vertical editing and publishing queue
 Use **Create vertical TikTok clip** from the VOD Library to render a 9:16 crop, or **Auto-create 2 daily clips** to analyze a local VOD, rank two audio-led candidates, render them and place them into today's approval queue. The editor engine can burn SRT captions when transcript segments are supplied. The Publishing page lets you choose two rendered MP4s, set an IANA timezone and two daily times, then queue them. Every new queue item starts as `pending_approval`; the user must approve each clip before it can enter the TikTok publishing client.
 
-The TikTok client implements the Content Posting API direct-post upload/status flow. It requires an authorized access token with the approved `video.publish` scope. TikTok requires creator-info privacy options to be queried and respected; unaudited developer clients are restricted to private visibility. VODRIFT does not embed developer secrets. The in-app TikTok OAuth authorization flow is implemented; the unattended background scheduler and real-account end-to-end test are still outstanding.
+The normal workflow is to export approved MP4 clips and upload them manually in TikTok; no TikTok developer account is needed. An optional direct-post API integration exists for advanced testing, but requires a developer app, approved `video.publish` scope, and authorized account. Those credentials are not something an everyday streamer should have to create. VODRIFT does not embed developer secrets.
 
 See [Publishing setup](docs/PUBLISHING.md).
 
