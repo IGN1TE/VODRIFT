@@ -16,6 +16,8 @@ Prerequisites:
 5. In VODRIFT → Publishing, enter the app's Client Key and Client Secret and choose **Connect TikTok**. VODRIFT opens TikTok in the browser and receives the authorization response through a temporary loopback-only callback server.
 6. VODRIFT uses desktop PKCE (hex-encoded SHA-256 challenge), validates the callback state, exchanges the authorization code, and stores the access token, rotating refresh token, and app secret in the operating-system credential store.
 
+Security note: VODRIFT stores the user-entered Client Secret and token bundle in the local OS credential store (Windows Credential Manager on Windows). This protects them from plain-text settings files, but a desktop machine is not a trusted server boundary: a user or malware running as that user may still access credentials. TikTok's production guidance recommends keeping the app secret and refresh token server-side. A distributed multi-user production service should use a backend token broker rather than ship a shared app secret in the desktop client.
+
 TikTok documentation:
 - [Direct Post API reference](https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post)
 - [Direct Post getting started](https://developers.tiktok.com/docs/en/content-posting-api-get-started)
