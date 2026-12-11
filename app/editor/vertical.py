@@ -125,13 +125,13 @@ def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
                                  preset: str = "veryfast", crf: int = 21) -> Path:
     """Render gameplay and a separate facecam recording as independent video layers."""
     source, facecam, destination = Path(source), Path(facecam), Path(destination)
-    ffmpeg = shutil.which("ffmpeg")
     if not source.is_file() or not facecam.is_file():
         raise EditError("Gameplay and facecam source files must both exist.")
-    if not ffmpeg:
-        raise EditError("FFmpeg is required and must be available on PATH.")
     if not math.isfinite(start_seconds) or not math.isfinite(duration_seconds):
         raise EditError("Clip start and duration must be finite numbers.")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise EditError("FFmpeg is required and must be available on PATH.")
     if start_seconds < 0 or duration_seconds <= 0:
         raise EditError("Clip start must be zero or greater and duration must be positive.")
     graph = layered_filter_graph(width, height, layout=layout, background=background)
