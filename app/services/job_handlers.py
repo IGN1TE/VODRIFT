@@ -6,6 +6,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app.pipeline import create_daily_clip_batch
+from app.engine.clipping import render_clip
+from app.editor.vertical import render_vertical_clip
 from app.engine.detectors import Detection
 from app.engine.detector_adapters import DetectorRegistry
 from app.services.creator_profiles import CreatorProfileStore
@@ -73,3 +75,45 @@ def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: 
         f"Rendered {len(clips)} clip(s); all remain approval-gated.",
     )
     return f"Rendered {len(clips)} clip(s); awaiting approval."
+
+def manual_clip_render_handler(job: dict, context, database) -> str:
+    """Render one user-requested clip as a durable, recoverable background job."""
+    payload = job.get("payload") or {}
+    required = ("source", "destination", "start_seconds", "duration_seconds", "kind", "vod_id")
+    missing = [key for key in required if key not in payload]
+    if missing:
+        raise ValueError("Manual clip job is missing: " + ", ".join(missing))
+
+    kind = str(payload["kind"])
+    if kind not in {"clip", "vertical"}:
+        raise ValueError("Manual clip job kind must be 'clip' or 'vertical'.")
+    try:
+        vod_id = int(payload["vod_id"])
+        start_seconds = float(payload["start_seconds"])
+        duration_seconds = float(payload["duration_seconds"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Manual clip job has invalid VOD or timing values.") from exc
+
+    operation = "vertical_clip_render" if kind == "vertical" else "clip_render"
+    database.record_processing(vod_id, operation, "running", "Queued for background FFmpeg rendering.", finished=False)
+    try:
+        context.progress(5, "Preparing FFmpeg render…")
+        source = Path(payload["source"])
+        destination = Path(payload["destination"])
+        if kind == "vertical":
+            output = render_vertical_clip(source, destination, start_seconds, duration_seconds)
+        else:
+            output = render_clip(source, destination, start_seconds, duration_seconds)
+        context.progress(95, "Render finished; checking output…")
+        if not output.is_file() or output.stat().st_size == 0:
+            raise RuntimeError("The renderer did not produce a usable output file.")
+    except Exception as exc:
+        try:
+            database.record_processing(vod_id, operation, "failed", str(exc))
+        except Exception:
+            pass
+        raise
+
+    database.record_processing(vod_id, operation, "completed", f"Rendered {output.name}.")
+    return f"Rendered {output.name}."
+
