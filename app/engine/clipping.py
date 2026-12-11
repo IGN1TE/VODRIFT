@@ -21,4 +21,6 @@ def render_clip(source: Path, destination: Path, start_seconds: float, duration_
     result = subprocess.run(command, capture_output=True, text=True, timeout=max(180, int(duration_seconds*8)))
     if result.returncode != 0:
         raise ClipError((result.stderr or "FFmpeg failed")[-1500:])
+    if not destination.is_file() or destination.stat().st_size == 0:
+        raise ClipError("FFmpeg reported success but did not create a usable clip.")
     return destination
