@@ -27,8 +27,9 @@ TikTok states that unaudited clients are restricted to private visibility. The a
 ## Current gaps
 - OAuth and refresh-token rotation are implemented but still need a real authorized-account smoke test on Windows.
 - The client refreshes access tokens when needed and persists TikTok's newly rotated refresh token before using it again.
-- The desktop queue can schedule and approve two clips, but it does not yet run an unattended background scheduler.
-- Publishing status must be reconciled by calling the status endpoint; queue entries remain in `publishing` until that status is checked.
+- The desktop Publishing page now has an opt-in automatic submission switch. When enabled, VODRIFT checks every 60 seconds while the app is open, uses the creator's currently selected privacy level, submits only approved clips whose scheduled time has arrived, and reconciles TikTok publish IDs. The switch defaults off. VODRIFT must remain open and connected for scheduled submissions; this is not a Windows service or cloud scheduler.
+- The background check reconciles outstanding TikTok publish IDs; entries remain in `publishing` until TikTok reports completion or failure.
+- An approved item is atomically moved to `publishing` before network requests, preventing concurrent scheduler passes or multiple app instances from claiming it twice.
 - No live TikTok account has been connected or used for an end-to-end post test.
 - Developer-app approval and scope availability are external prerequisites and cannot be assumed.
 
