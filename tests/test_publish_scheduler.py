@@ -71,7 +71,7 @@ class PublishSchedulerTests(unittest.TestCase):
                 except Exception as exc:
                     errors.append(exc)
 
-            with patch.object(queue, "list_items", side_effect=synchronized_list), \\
+            with patch.object(queue, "list_items", side_effect=synchronized_list), \
                  patch.object(client, "creator_info", side_effect=creator_info) as info:
                 threads = [threading.Thread(target=attempt) for _ in range(2)]
                 for thread in threads:
