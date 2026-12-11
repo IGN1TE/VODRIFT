@@ -1,5 +1,7 @@
 # Twitch connection setup
 
+Everyday streamers do **not** need to register a Twitch developer app. Packaged VODRIFT releases are designed to include the app owner's shared public Client ID; the streamer only connects their own Twitch account in the browser. The developer-console steps below are for the VODRIFT maintainer setting up a release, not for each streamer.
+
 VODRIFT is designed to ship with one shared Twitch **Public** application. Testers should not have to register their own developer app or paste a Client ID.
 
 ## One-time owner setup
