@@ -160,7 +160,7 @@ class TikTokAuthWorker(QThread):
             self.authorization_url.emit(url)
             tokens = flow.finish(self.client_secret, timeout=240)
             self.connected.emit(tokens)
-        except (TikTokOAuthError, OSError, ValueError) as exc:
+        except Exception as exc:
             flow.close()
             self.failed.emit(str(exc))
 
