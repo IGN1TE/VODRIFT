@@ -279,7 +279,11 @@ class MainWindow(QMainWindow):
         card=panel(); form=QFormLayout(card); form.setContentsMargins(18,16,18,16)
         self.twitch_client_id=QLineEdit(self.settings.get("twitch_client_id",""))
         self.twitch_client_id.setPlaceholderText("Twitch Developer Client ID")
-        form.addRow("Client ID",self.twitch_client_id)
+        self.twitch_client_id_label=QLabel("Client ID")
+        self.twitch_client_id_preconfigured=bool(self.twitch_client_id.text().strip())
+        self.twitch_client_id.setVisible(not self.twitch_client_id_preconfigured)
+        self.twitch_client_id_label.setVisible(not self.twitch_client_id_preconfigured)
+        form.addRow(self.twitch_client_id_label,self.twitch_client_id)
         actions=QHBoxLayout()
         self.twitch_connect=QPushButton("Connect Twitch"); self.twitch_connect.setObjectName("primary"); self.twitch_connect.clicked.connect(self.connect_twitch)
         self.twitch_disconnect=QPushButton("Disconnect"); self.twitch_disconnect.clicked.connect(self.disconnect_twitch)
@@ -297,7 +301,8 @@ class MainWindow(QMainWindow):
         add=QPushButton("Add selected VODs to library"); add.setObjectName("primary"); add.clicked.connect(self.add_selected_twitch_vods)
         open_btn=QPushButton("Open selected on Twitch"); open_btn.clicked.connect(self.open_selected_twitch)
         bottom.addWidget(add); bottom.addWidget(open_btn); bottom.addStretch(1); layout.addLayout(bottom)
-        hint=QLabel("Setup: create a Twitch Developer app as a Public client, add http://localhost:17563 as its OAuth redirect URL, then paste its Client ID above. VODRIFT uses PKCE and Windows Credential Manager via keyring.")
+        hint_text=("VODRIFT is preconfigured for Twitch. Choose Connect Twitch and authorize your own account in the browser." if self.twitch_client_id_preconfigured else "Development setup: create a Twitch Developer app as a Public client, add http://localhost:17563 as its OAuth redirect URL, then paste its Client ID above. VODRIFT uses PKCE and your operating system credential store.")
+        hint=QLabel(hint_text)
         hint.setObjectName("muted"); hint.setWordWrap(True); layout.addWidget(hint)
         self.refresh_twitch_status(); return page
 
@@ -849,7 +854,12 @@ class MainWindow(QMainWindow):
 
     def refresh_twitch_status(self):
         access,_=load_tokens()
-        self.twitch_status.setText("Connected — ready to fetch your archived VODs." if access else "Not connected. Add your Twitch Client ID, then connect.")
+        if access:
+            self.twitch_status.setText("Connected — ready to fetch your archived VODs.")
+        elif getattr(self, "twitch_client_id_preconfigured", False):
+            self.twitch_status.setText("Not connected. Connect your Twitch account to get started.")
+        else:
+            self.twitch_status.setText("Not connected. Add your Twitch Client ID, then connect.")
         self.twitch_connect.setEnabled(not bool(access)); self.twitch_disconnect.setEnabled(bool(access))
 
     def disconnect_twitch(self):
