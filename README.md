@@ -4,7 +4,7 @@
 
 VODRIFT is a Windows-first creator studio for turning long gaming streams into short-form videos. It prioritizes local processing, hardware-aware workloads and official platform integrations.
 
-> Status: the desktop app includes Twitch VOD discovery, local media import, audio-based candidate detection, basic trimming, vertical 9:16 rendering, and an approval-first two-post queue. TikTok account authorization and live publishing still require developer-app setup and further integration; the end-to-end pipeline is not yet production-ready.
+> Status: the desktop app includes Twitch VOD discovery, local media import, audio-based candidate detection, basic trimming, vertical 9:16 rendering, and an approval-first two-post queue. TikTok desktop OAuth with PKCE and automatic refresh-token rotation is integrated; live publishing still requires developer-app approval and an authorized-account smoke test. The end-to-end pipeline is not yet production-ready.
 
 ## Current features
 - PySide6 dashboard with Overview, VOD Library, Twitch, Clip Studio, Hardware, Publishing and Settings pages.
@@ -17,6 +17,7 @@ VODRIFT is a Windows-first creator studio for turning long gaming streams into s
 - Audio-activity highlight candidates with timestamped heuristic scores.
 - Optional faster-whisper speech recognition and phrase-cue scoring; not installed by default.
 - Approval-first publishing queue with configurable timezone and two daily schedule slots.
+- TikTok desktop Login Kit OAuth with loopback callback + PKCE, OS credential-store token persistence and automatic refresh-token rotation.
 - TikTok Content Posting API client with explicit queue approval gate, upload and asynchronous status lookup.
 - CPU, memory and NVIDIA GPU detection with Auto/Lite/Balanced/Performance profiles.
 - Persistent settings and configurable output folder. Twitch/TikTok access tokens use the OS credential store.
@@ -39,7 +40,7 @@ Install optional speech recognition with `pip install -r requirements-optional-a
 ## Vertical editing and publishing queue
 Use **Create vertical TikTok clip** from the VOD Library to render a 9:16 crop, or **Auto-create 2 daily clips** to analyze a local VOD, rank two audio-led candidates, render them and place them into today's approval queue. The editor engine can burn SRT captions when transcript segments are supplied. The Publishing page lets you choose two rendered MP4s, set an IANA timezone and two daily times, then queue them. Every new queue item starts as `pending_approval`; the user must approve each clip before it can enter the TikTok publishing client.
 
-The TikTok client implements the Content Posting API direct-post upload/status flow. It requires an authorized access token with the approved `video.publish` scope. TikTok requires creator-info privacy options to be queried and respected; unaudited developer clients are restricted to private visibility. VODRIFT does not embed developer secrets. A complete in-app TikTok OAuth authorization flow and unattended background scheduler are still outstanding.
+The TikTok client implements the Content Posting API direct-post upload/status flow. It requires an authorized access token with the approved `video.publish` scope. TikTok requires creator-info privacy options to be queried and respected; unaudited developer clients are restricted to private visibility. VODRIFT does not embed developer secrets. The in-app TikTok OAuth authorization flow is implemented; the unattended background scheduler and real-account end-to-end test are still outstanding.
 
 See [Publishing setup](docs/PUBLISHING.md).
 
