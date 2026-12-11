@@ -118,36 +118,6 @@ class TwitchVodWorker(QThread):
             self.failed_vods.emit(str(exc))
 
 
-class RenderWorker(QThread):
-    finished_render = Signal(str, str)
-    failed_render = Signal(str, str)
-
-    def __init__(self, kind: str, source: Path, destination: Path,
-                 start_seconds: float, duration_seconds: float):
-        super().__init__()
-        self.kind = kind
-        self.source = source
-        self.destination = destination
-        self.start_seconds = start_seconds
-        self.duration_seconds = duration_seconds
-
-    def run(self):
-        try:
-            if self.kind == "vertical":
-                output = render_vertical_clip(
-                    self.source, self.destination, self.start_seconds, self.duration_seconds
-                )
-            else:
-                output = render_clip(
-                    self.source, self.destination, self.start_seconds, self.duration_seconds
-                )
-            self.finished_render.emit(str(output), self.kind)
-        except Exception as exc:
-            # FFmpeg timeouts and platform-specific process errors must reach the UI;
-            # an uncaught QThread exception would leave render controls disabled.
-            self.failed_render.emit(str(exc), self.kind)
-
-
 class PipelineWorker(QThread):
     finished_pipeline = Signal(object)
     failed_pipeline = Signal(str)
@@ -188,12 +158,10 @@ class MainWindow(QMainWindow):
         self.twitch_auth: TwitchAuth | None = None
         self.twitch_vods: list[dict] = []
         self.highlight_worker: HighlightWorker | None = None
-        self.render_worker: RenderWorker | None = None
         self.twitch_vod_worker: TwitchVodWorker | None = None
         self.import_worker: ImportWorker | None = None
         self._close_after_import = False
         self._close_after_twitch_fetch = False
-        self._close_after_render = False
         self._close_after_jobs = False
         self.pipeline_worker = None
         self.job_signals = JobSignals(self)
@@ -860,10 +828,6 @@ class MainWindow(QMainWindow):
         elif event == "worker_error":
             self.statusBar().showMessage("Background worker encountered an internal error.")
 
-    def _close_when_render_finishes(self):
-        self._close_after_render = False
-        self.close()
-
     def _close_when_import_finishes(self):
         self._close_after_import = False
         self.close()
@@ -900,13 +864,6 @@ class MainWindow(QMainWindow):
                 self._close_after_jobs = True
                 self.job_worker.stop(timeout=0)
                 self.shutdown_timer.start()
-            return
-        if getattr(self, "render_worker", None) and self.render_worker.isRunning():
-            event.ignore()
-            self.statusBar().showMessage("A render is still running. VODRIFT will close when it finishes.")
-            if not self._close_after_render:
-                self._close_after_render = True
-                self.render_worker.finished.connect(self._close_when_render_finishes)
             return
         if getattr(self, "folder_watcher", None):
             self.folder_watcher.stop(timeout=5.0)
