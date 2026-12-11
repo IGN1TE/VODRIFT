@@ -53,6 +53,7 @@ Run `python -m unittest discover -s tests -v`.
 - [Architecture](docs/ARCHITECTURE.md)
 - [Installation](docs/INSTALLATION.md)
 - [Twitch setup](docs/TWITCH_SETUP.md)
+- [Live stream recording with OBS](docs/LIVE_STREAM_CAPTURE.md)
 - [Clip Studio](docs/CLIP_STUDIO.md)
 - [Highlight detection](docs/HIGHLIGHTS.md)
 - [Publishing](docs/PUBLISHING.md)
