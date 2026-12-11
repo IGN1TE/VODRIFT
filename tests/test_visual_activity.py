@@ -13,7 +13,7 @@ class VisualActivityTests(unittest.TestCase):
             source = Path(folder) / "vod.mp4"
             source.write_bytes(b"fixture")
             size = 96 * 54
-            frames = [bytes(size), bytes(size), bytes([255]) * size, bytes(size), bytes([255]) * size, bytes(size), bytes(size)]
+            frames = [bytes(size), bytes(size), bytes(size), bytes(size), bytes([255]) * size, bytes(size), bytes([255]) * size, bytes(size), bytes(size), bytes(size)]
             payload = b"".join(frames)
             with patch("app.engine.visual_activity.shutil.which", return_value="ffmpeg"), \
                  patch("app.engine.visual_activity.subprocess.run",
