@@ -5,6 +5,8 @@ from unittest.mock import patch
 from types import SimpleNamespace
 from pathlib import Path
 import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from app.services.ffmpeg_capture import build_capture_command, export_saved_moment, LiveCaptureError, FFmpegLiveCapture
 from app.services.live_capture import RollingCaptureBuffer
@@ -79,6 +81,39 @@ class FFmpegCaptureCommandTests(unittest.TestCase):
                     export_saved_moment(buffer, moment.moment_id, output, ffmpeg_path='ffmpeg')
             self.assertFalse(output.exists())
 
+
+    def test_concurrent_segment_indexing_notifies_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            buffer = RollingCaptureBuffer(root)
+            segment = root / 'capture-000001.mkv'
+            segment.write_bytes(b'captured-media')
+            listing = root / 'capture-segments.csv'
+            listing.write_text(f'{segment},0.0,5.0\\n', encoding='utf-8')
+            seen = []
+            capture = FFmpegLiveCapture(buffer, ['-i', 'rtmp://127.0.0.1/live'],
+                                        ffmpeg_path='ffmpeg', on_segment=seen.append)
+            capture.list_path = listing
+            original_add = buffer.add_segment
+
+            def slow_add(*args, **kwargs):
+                time.sleep(0.05)
+                return original_add(*args, **kwargs)
+
+            barrier = threading.Barrier(3)
+            def index():
+                barrier.wait()
+                capture._index_completed_segments()
+
+            with patch.object(buffer, 'add_segment', side_effect=slow_add):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = [pool.submit(index) for _ in range(2)]
+                    barrier.wait()
+                    for future in futures:
+                        future.result(timeout=3)
+
+            self.assertEqual(len(buffer.segments), 1)
+            self.assertEqual(len(seen), 1)
 
     def test_capture_monitor_indexes_completed_ffmpeg_csv_segments(self):
         with tempfile.TemporaryDirectory() as folder:
