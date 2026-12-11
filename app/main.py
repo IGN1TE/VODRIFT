@@ -27,6 +27,7 @@ from app.integrations.tiktok.auth import (TikTokDesktopOAuth, TikTokOAuthError, 
 from app.engine.clipping import render_clip, ClipError, ffmpeg_available
 from app.engine.highlights import analyze_audio, HighlightError, save_highlights
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
+from app.publishing.runner import submit_due_approved, reconcile_publishing
 from app.editor.vertical import render_vertical_clip, EditError
 from app.pipeline import create_daily_clip_batch, PipelineError
 from app.services.updater import check_for_update, stage_windows_update, launch_staged_update, UpdateError, CURRENT_VERSION
@@ -172,6 +173,35 @@ class TikTokAuthWorker(QThread):
                 self.failed.emit(str(exc))
 
 
+class TikTokPublishWorker(QThread):
+    """Fetch creator settings or run one approval-gated publishing/reconciliation pass."""
+    creator_info_ready = Signal(object)
+    cycle_finished = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, queue: PublishingQueue, *, mode: str = "settings",
+                 privacy_level: str = ""):
+        super().__init__()
+        self.queue = queue
+        self.mode = mode
+        self.privacy_level = privacy_level
+
+    def run(self):
+        try:
+            from app.integrations.tiktok.client import TikTokClient
+            client = TikTokClient()
+            creator = client.creator_info()
+            self.creator_info_ready.emit(creator)
+            if self.mode == "cycle":
+                if self.privacy_level not in creator.get("privacy_level_options", []):
+                    raise ValueError("The selected TikTok privacy level is no longer available. Refresh creator settings.")
+                reconciled = reconcile_publishing(self.queue, client)
+                submitted = submit_due_approved(self.queue, client, self.privacy_level)
+                self.cycle_finished.emit({"reconciled": reconciled, "submitted": submitted})
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -196,6 +226,8 @@ class MainWindow(QMainWindow):
         self._close_after_jobs = False
         self.pipeline_worker = None
         self.tiktok_auth_worker: TikTokAuthWorker | None = None
+        self.tiktok_publish_worker: TikTokPublishWorker | None = None
+        self._close_after_publish_worker = False
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
         self.job_worker = JobWorker(
@@ -230,6 +262,11 @@ class MainWindow(QMainWindow):
         self.shutdown_timer.setInterval(250)
         self.shutdown_timer.timeout.connect(self._finish_close_when_jobs_stop)
         self.job_refresh_timer.timeout.connect(self.refresh_job_table)
+        self.publish_timer = QTimer(self)
+        self.publish_timer.setInterval(60_000)
+        self.publish_timer.timeout.connect(self._tick_auto_publish)
+        if bool(self.settings.get("auto_publish_enabled", False)):
+            self.publish_timer.start()
         self.show_page(0)
         self.job_worker.start()
         self.job_refresh_timer.start()
@@ -468,10 +505,115 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.publish_table,1)
         self.publish_status=QLabel("Clips remain pending approval until you approve them."); self.publish_status.setObjectName("muted")
         layout.addWidget(self.publish_status)
-        hint=QLabel("TikTok requires Login Kit + Content Posting API, the approved video.publish scope, and a registered desktop redirect URI such as http://127.0.0.1:*/callback/. Tokens are stored in your operating-system credential store. Every post still requires your approval.")
+        privacy_row=QHBoxLayout()
+        self.tiktok_privacy_level=QComboBox()
+        saved_privacy=self.settings.get("tiktok_privacy_level", "")
+        self.tiktok_privacy_level.addItem(saved_privacy or "Load creator settings first", saved_privacy or "")
+        self.tiktok_privacy_level.currentIndexChanged.connect(self._save_tiktok_privacy)
+        load_creator=QPushButton("Load creator settings")
+        load_creator.clicked.connect(self.refresh_tiktok_creator_info)
+        privacy_row.addWidget(self.tiktok_privacy_level,1); privacy_row.addWidget(load_creator)
+        privacy_wrapper=QWidget(); privacy_wrapper.setLayout(privacy_row)
+        form.addRow("TikTok privacy",privacy_wrapper)
+        self.auto_publish_checkbox=QCheckBox("Automatically submit due clips that I have approved (VODRIFT must remain open)")
+        self.auto_publish_checkbox.setChecked(bool(self.settings.get("auto_publish_enabled",False)))
+        self.auto_publish_checkbox.toggled.connect(self._auto_publish_toggled)
+        form.addRow("Scheduled publishing",self.auto_publish_checkbox)
+        self.publish_scheduler_status=QLabel("Automatic publishing is off. Approved clips remain queued until their scheduled time.")
+        self.publish_scheduler_status.setObjectName("muted")
+        form.addRow("Scheduler status",self.publish_scheduler_status)
+        hint=QLabel("TikTok requires Login Kit + Content Posting API, the approved video.publish scope, and a registered desktop redirect URI such as http://127.0.0.1:*/callback/. Tokens are stored in your operating-system credential store. Every post still requires your approval. Automatic submission is opt-in and only submits approved clips at their scheduled time.")
         hint.setObjectName("muted"); hint.setWordWrap(True); layout.addWidget(hint)
         self.refresh_publish_queue()
+        self.auto_publish_checkbox.setEnabled(bool(load_token_bundle().get("refresh_token")))
+        if self.auto_publish_checkbox.isChecked() and not load_token_bundle().get("refresh_token"):
+            self.auto_publish_checkbox.setChecked(False)
         return page
+
+    def _save_tiktok_privacy(self, _index=None):
+        if not hasattr(self, "tiktok_privacy_level"):
+            return
+        value = self.tiktok_privacy_level.currentData() or ""
+        self.settings["tiktok_privacy_level"] = value
+        save_settings(self.settings)
+
+    def refresh_tiktok_creator_info(self):
+        if self.tiktok_publish_worker and self.tiktok_publish_worker.isRunning():
+            self.publish_scheduler_status.setText("TikTok is already checking creator settings or processing a scheduled post.")
+            return
+        if not load_token_bundle().get("refresh_token"):
+            QMessageBox.information(self, "Connect TikTok", "Connect your TikTok account before loading creator settings.")
+            return
+        self.publish_scheduler_status.setText("Loading privacy options from TikTok…")
+        self.tiktok_publish_worker = TikTokPublishWorker(self.publish_queue, mode="settings")
+        self.tiktok_publish_worker.creator_info_ready.connect(self._tiktok_creator_info_ready)
+        self.tiktok_publish_worker.failed.connect(self._tiktok_publish_failed)
+        self.tiktok_publish_worker.start()
+
+    def _tiktok_creator_info_ready(self, creator):
+        if not hasattr(self, "tiktok_privacy_level"):
+            return
+        options = creator.get("privacy_level_options", [])
+        saved = self.settings.get("tiktok_privacy_level", "")
+        self.tiktok_privacy_level.blockSignals(True)
+        self.tiktok_privacy_level.clear()
+        for option in options:
+            self.tiktok_privacy_level.addItem(str(option), str(option))
+        if options:
+            index = self.tiktok_privacy_level.findData(saved)
+            self.tiktok_privacy_level.setCurrentIndex(index if index >= 0 else 0)
+            self._save_tiktok_privacy()
+            self.publish_scheduler_status.setText("TikTok creator settings loaded. Automatic submission remains " + ("enabled." if self.auto_publish_checkbox.isChecked() else "off."))
+        else:
+            self.tiktok_privacy_level.addItem("No privacy options returned", "")
+            self.publish_scheduler_status.setText("TikTok did not return any available privacy levels.")
+        self.tiktok_privacy_level.blockSignals(False)
+        self.auto_publish_checkbox.setEnabled(bool(load_token_bundle().get("refresh_token")) and bool(options))
+
+    def _auto_publish_toggled(self, enabled: bool):
+        if enabled and (not load_token_bundle().get("refresh_token") or not self.tiktok_privacy_level.currentData()):
+            self.auto_publish_checkbox.blockSignals(True)
+            self.auto_publish_checkbox.setChecked(False)
+            self.auto_publish_checkbox.blockSignals(False)
+            QMessageBox.information(self, "Set up scheduled publishing", "Connect TikTok and load creator settings before enabling automatic submission.")
+            return
+        self.settings["auto_publish_enabled"] = bool(enabled)
+        save_settings(self.settings)
+        if enabled:
+            self.publish_scheduler_status.setText("Automatic submission is enabled. Only due clips you explicitly approved can be sent.")
+            self.publish_timer.start()
+            self._tick_auto_publish()
+        else:
+            self.publish_timer.stop()
+            self.publish_scheduler_status.setText("Automatic publishing is off. Approved clips remain queued.")
+
+    def _tick_auto_publish(self):
+        if not hasattr(self, "auto_publish_checkbox") or not self.auto_publish_checkbox.isChecked():
+            return
+        privacy = self.tiktok_privacy_level.currentData()
+        if not privacy or not load_token_bundle().get("refresh_token"):
+            self.publish_scheduler_status.setText("Scheduler paused: connect TikTok and select a valid privacy level.")
+            return
+        if self.tiktok_publish_worker and self.tiktok_publish_worker.isRunning():
+            return
+        self.tiktok_publish_worker = TikTokPublishWorker(self.publish_queue, mode="cycle", privacy_level=str(privacy))
+        self.tiktok_publish_worker.creator_info_ready.connect(self._tiktok_creator_info_ready)
+        self.tiktok_publish_worker.cycle_finished.connect(self._tiktok_publish_cycle_finished)
+        self.tiktok_publish_worker.failed.connect(self._tiktok_publish_failed)
+        self.tiktok_publish_worker.start()
+
+    def _tiktok_publish_cycle_finished(self, result):
+        submitted = result.get("submitted", [])
+        reconciled = result.get("reconciled", [])
+        self.refresh_publish_queue()
+        self.publish_scheduler_status.setText(
+            f"Scheduler checked TikTok: {len(submitted)} post(s) submitted; "
+            f"{len(reconciled)} publishing status(es) checked. Next check in about one minute."
+        )
+
+    def _tiktok_publish_failed(self, message):
+        self.publish_scheduler_status.setText("Scheduled publishing needs attention: " + message)
+        self.refresh_publish_queue()
 
     def refresh_tiktok_status(self):
         if not hasattr(self, "tiktok_account_status"):
@@ -954,6 +1096,10 @@ class MainWindow(QMainWindow):
         self._close_after_tiktok_auth = False
         self.close()
 
+    def _close_when_publish_worker_finishes(self):
+        self._close_after_publish_worker = False
+        self.close()
+
     def _finish_close_when_jobs_stop(self):
         if not self.job_worker.running:
             self.shutdown_timer.stop()
@@ -961,6 +1107,15 @@ class MainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event):
+        if getattr(self, "publish_timer", None):
+            self.publish_timer.stop()
+        if getattr(self, "tiktok_publish_worker", None) and self.tiktok_publish_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Waiting for the TikTok publishing check to finish safely…")
+            if not self._close_after_publish_worker:
+                self._close_after_publish_worker = True
+                self.tiktok_publish_worker.finished.connect(self._close_when_publish_worker_finishes)
+            return
         if getattr(self, "import_worker", None) and self.import_worker.isRunning():
             event.ignore()
             self.statusBar().showMessage("Waiting for the recording import to finish before closing.")
