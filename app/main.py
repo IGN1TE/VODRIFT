@@ -93,7 +93,9 @@ class RenderWorker(QThread):
                     self.source, self.destination, self.start_seconds, self.duration_seconds
                 )
             self.finished_render.emit(str(output), self.kind)
-        except (ClipError, EditError, OSError, ValueError) as exc:
+        except Exception as exc:
+            # FFmpeg timeouts and platform-specific process errors must reach the UI;
+            # an uncaught QThread exception would leave render controls disabled.
             self.failed_render.emit(str(exc), self.kind)
 
 
