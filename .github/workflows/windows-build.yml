@@ -37,6 +37,8 @@ jobs:
           import os
           from pathlib import Path
           value = os.environ.get("VODRIFT_TWITCH_CLIENT_ID", "").strip()
+          if not value:
+              raise SystemExit("Missing VODRIFT_TWITCH_CLIENT_ID repository secret. Refusing to build a release that asks streamers for their own developer app.")
           Path("app/integrations/twitch/_build_config.py").write_text("CLIENT_ID = " + repr(value) + "\n", encoding="utf-8")
           '@ | python -
           python -m PyInstaller --noconfirm --clean --windowed --name VODRIFT --paths . --hidden-import app.integrations.twitch._build_config --collect-all PySide6 --collect-all keyring --add-data "assets;assets" app\main.py
