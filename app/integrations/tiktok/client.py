@@ -91,20 +91,20 @@ class TikTokClient:
             chunk_size = 10 * 1024 * 1024
             chunks = math.ceil(size / chunk_size)
             payload = {
-            "post_info": {
-                "title": item.get("caption", "")[:2200],
-                "privacy_level": privacy_level,
-                "disable_comment": not allow_comments,
-                "disable_duet": not allow_duet,
-                "disable_stitch": not allow_stitch,
-            },
-            "source_info": {
-                "source": "FILE_UPLOAD",
-                "video_size": size,
-                "chunk_size": chunk_size,
-                "total_chunk_count": chunks,
-            },
-        }
+                "post_info": {
+                    "title": item.get("caption", "")[:2200],
+                    "privacy_level": privacy_level,
+                    "disable_comment": not allow_comments,
+                    "disable_duet": not allow_duet,
+                    "disable_stitch": not allow_stitch,
+                },
+                "source_info": {
+                    "source": "FILE_UPLOAD",
+                    "video_size": size,
+                    "chunk_size": chunk_size,
+                    "total_chunk_count": chunks,
+                },
+            }
             init = self._json_request("/v2/post/publish/video/init/", payload).get("data", {})
             publish_id, upload_url = init.get("publish_id"), init.get("upload_url")
             if not publish_id or not upload_url:
