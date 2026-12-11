@@ -58,6 +58,9 @@ class FFmpegLiveCapture:
         self._indexed: set[str] = set()
         self._started_at: float | None = None
         self._lock = threading.RLock()
+        # The monitor and manual Save Moment action can both index the same CSV.
+        # Serialize indexing so each finalized segment emits exactly one callback.
+        self._index_lock = threading.RLock()
 
     @property
     def running(self) -> bool:
@@ -134,6 +137,13 @@ class FFmpegLiveCapture:
                 return
 
     def _index_completed_segments(self) -> None:
+        # This is called by both the monitor thread and the UI-triggered save path.
+        # Keep the read/check/index/callback sequence atomic to prevent duplicate
+        # notifications and races on the shared _indexed set.
+        with self._index_lock:
+            self._index_completed_segments_locked()
+
+    def _index_completed_segments_locked(self) -> None:
         if not self.list_path.exists():
             return
         try:
