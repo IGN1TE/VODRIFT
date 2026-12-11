@@ -18,7 +18,7 @@ from app.services.database import Database
 from app.services.jobs import JobQueue, JobError
 from app.services.job_worker import JobWorker
 from app.services.folder_watcher import FolderWatcher
-from app.services.job_handlers import daily_clip_pipeline_handler
+from app.services.job_handlers import daily_clip_pipeline_handler, manual_clip_render_handler
 from app.services.media import VIDEO_SUFFIXES, probe_duration
 from app.services.output_paths import unique_output_path
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
@@ -200,9 +200,14 @@ class MainWindow(QMainWindow):
         self.job_signals.event.connect(self._on_job_event)
         self.job_worker = JobWorker(
             self.job_queue,
-            {"daily_clip_pipeline": lambda job, context: daily_clip_pipeline_handler(
-                job, context, self.db, self.publish_queue
-            )},
+            {
+                "daily_clip_pipeline": lambda job, context: daily_clip_pipeline_handler(
+                    job, context, self.db, self.publish_queue
+                ),
+                "manual_clip_render": lambda job, context: manual_clip_render_handler(
+                    job, context, self.db
+                ),
+            },
             on_event=lambda event, payload: self.job_signals.event.emit(event, payload),
         )
         self.stack = QStackedWidget()
@@ -929,40 +934,24 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "Highlight analysis failed", message)
 
     def _start_clip_render(self, kind: str, source: Path, destination: Path,
-                           start: float, duration: float):
-        if self.render_worker and self.render_worker.isRunning():
-            QMessageBox.information(self, "Render already running",
-                                    "Let the current clip finish before starting another render.")
+                           start: float, duration: float, vod_id: int):
+        label = "9:16 vertical clip" if kind == "vertical" else "clip"
+        try:
+            job_id = self.job_queue.enqueue("manual_clip_render", {
+                "kind": kind,
+                "vod_id": int(vod_id),
+                "source": str(source),
+                "destination": str(destination),
+                "start_seconds": float(start),
+                "duration_seconds": float(duration),
+            })
+        except (JobError, OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Could not queue render", str(exc))
             return
         self.clip_action_button.setEnabled(False)
         self.vertical_action_button.setEnabled(False)
-        label = "9:16 vertical clip" if kind == "vertical" else "clip"
-        self.statusBar().showMessage(f"Rendering {label} in the background… You can keep using VODRIFT.")
-        self.render_worker = RenderWorker(kind, source, destination, start, duration)
-        self.render_worker.finished_render.connect(self._render_ready)
-        self.render_worker.failed_render.connect(self._render_failed)
-        self.render_worker.start()
-
-    def _render_ready(self, output: str, kind: str):
-        self.clip_action_button.setEnabled(True)
-        self.vertical_action_button.setEnabled(True)
-        self.refresh_clip_library()
-        self.statusBar().showMessage("Render complete.", 7000)
-        if kind == "vertical":
-            QMessageBox.information(
-                self, "Vertical clip created",
-                f"Saved a new 9:16 MP4. It has not been published.\n\n{output}\n\n"
-                "Use Publishing to schedule it for review and approval."
-            )
-        else:
-            QMessageBox.information(self, "Clip created", f"Saved new clip:\n{output}")
-
-    def _render_failed(self, message: str, kind: str):
-        self.clip_action_button.setEnabled(True)
-        self.vertical_action_button.setEnabled(True)
-        self.statusBar().showMessage("Render failed.", 7000)
-        title = "Vertical render failed" if kind == "vertical" else "Clip failed"
-        QMessageBox.warning(self, title, message)
+        self.statusBar().showMessage(f"{label.title()} job #{job_id} queued. You can keep using VODRIFT.")
+        self.refresh_job_table()
 
     def create_clip_from_selection(self):
         vod=self._selected_vod()
@@ -980,7 +969,7 @@ class MainWindow(QMainWindow):
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
         destination=unique_output_path(folder/f"{safe}_clip_{int(start)}s.mp4")
-        self._start_clip_render("clip", source, destination, start, duration)
+        self._start_clip_render("clip", source, destination, start, duration, vod["id"])
 
     def create_vertical_clip_from_selection(self):
         vod=self._selected_vod()
@@ -998,7 +987,7 @@ class MainWindow(QMainWindow):
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
         destination=unique_output_path(folder/f"{safe}_vertical_{int(start)}s.mp4")
-        self._start_clip_render("vertical", source, destination, start, duration)
+        self._start_clip_render("vertical", source, destination, start, duration, vod["id"])
 
     def refresh_clip_library(self):
         if not hasattr(self,"clip_table"):return
