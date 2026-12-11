@@ -28,6 +28,32 @@ class WatchedFolderSettingsTests(unittest.TestCase):
             self.assertEqual(loaded["watched_folders"], [str(config_dir / "captures")])
             self.assertEqual(loaded["folder_watch_interval_seconds"], 90)
 
+    def test_watcher_waits_for_recording_to_stabilize_before_import(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "capture.mp4"
+            source.write_bytes(b"partial recording")
+            db = Database(root / "library.sqlite3")
+            watcher = FolderWatcher(db, [root], interval_seconds=5)
+
+            with patch("app.services.folder_watcher.probe_duration", return_value=12.0):
+                first = watcher.scan_once()
+                self.assertEqual(first[str(root)], [])
+                self.assertEqual(db.list_vods(), [])
+
+                # A changing file is still being written and must not be imported.
+                source.write_bytes(b"recording is still growing")
+                second = watcher.scan_once()
+                self.assertEqual(second[str(root)], [])
+                self.assertEqual(db.list_vods(), [])
+
+                # The next unchanged observation confirms the recording is complete.
+                third = watcher.scan_once()
+
+            self.assertEqual(len(third[str(root)]), 1)
+            self.assertEqual(len(db.list_vods()), 1)
+            self.assertEqual(source.read_bytes(), b"recording is still growing")
+
     def test_watcher_scans_immediately_and_stops_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -42,13 +68,13 @@ class WatchedFolderSettingsTests(unittest.TestCase):
                 scanned.set()
 
             watcher = FolderWatcher(db, [root], interval_seconds=5, on_scan=on_scan)
-            with patch("app.services.importer.probe_duration", return_value=12.0):
+            with patch("app.services.folder_watcher.probe_duration", return_value=12.0):
                 watcher.start(scan_immediately=True)
                 self.assertTrue(scanned.wait(3), "initial watched-folder scan did not complete")
                 watcher.stop(timeout=2)
 
             self.assertFalse(watcher.running)
-            self.assertEqual(len(db.list_vods()), 1)
+            self.assertEqual(len(db.list_vods()), 0)
             self.assertEqual(source.read_bytes(), b"source recording")
             self.assertEqual(len(results), 1)
 
