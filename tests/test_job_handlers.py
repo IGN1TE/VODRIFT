@@ -1,7 +1,9 @@
 import unittest
 from unittest.mock import patch
+import tempfile
+from pathlib import Path
 
-from app.services.job_handlers import daily_clip_pipeline_handler
+from app.services.job_handlers import daily_clip_pipeline_handler, manual_clip_render_handler
 
 
 class FakeContext:
@@ -94,6 +96,46 @@ class JobHandlerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "bad source"):
                 daily_clip_pipeline_handler(job, FakeContext(), database, object())
         self.assertEqual(database.events[-1][0][1:3], ("daily_clip_pipeline", "failed"))
+
+
+    def test_manual_clip_render_handler_records_success(self):
+        database = FakeDatabase()
+        context = FakeContext()
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "clip.mp4"
+            output.write_bytes(b"rendered")
+            job = {"payload": {
+                "vod_id": 21, "source": "/source.mp4", "destination": str(output),
+                "start_seconds": 12, "duration_seconds": 30, "kind": "clip",
+            }}
+            with patch("app.services.job_handlers.render_clip", return_value=output) as render:
+                message = manual_clip_render_handler(job, context, database)
+            self.assertIn("clip.mp4", message)
+            self.assertEqual(render.call_args.args[0], Path("/source.mp4"))
+            self.assertEqual(context.progress_events[0][0], 5)
+            self.assertEqual(context.progress_events[-1][0], 95)
+            self.assertEqual(database.events[0][0][1:3], ("clip_render", "running"))
+            self.assertEqual(database.events[-1][0][1:3], ("clip_render", "completed"))
+
+    def test_manual_clip_render_handler_records_failure(self):
+        database = FakeDatabase()
+        job = {"payload": {
+            "vod_id": 22, "source": "/missing.mp4", "destination": "/out.mp4",
+            "start_seconds": 0, "duration_seconds": 10, "kind": "vertical",
+        }}
+        with patch("app.services.job_handlers.render_vertical_clip", side_effect=RuntimeError("FFmpeg failed")):
+            with self.assertRaisesRegex(RuntimeError, "FFmpeg failed"):
+                manual_clip_render_handler(job, FakeContext(), database)
+        self.assertEqual(database.events[-1][0][1:3], ("vertical_clip_render", "failed"))
+
+    def test_manual_clip_render_handler_rejects_unknown_kind(self):
+        job = {"payload": {
+            "vod_id": 22, "source": "/source.mp4", "destination": "/out.mp4",
+            "start_seconds": 0, "duration_seconds": 10, "kind": "unknown",
+        }}
+        with self.assertRaisesRegex(ValueError, "kind"):
+            manual_clip_render_handler(job, FakeContext(), FakeDatabase())
+
 
 
 if __name__ == "__main__":
