@@ -20,6 +20,7 @@ from app.services.job_worker import JobWorker
 from app.services.folder_watcher import FolderWatcher
 from app.services.job_handlers import daily_clip_pipeline_handler
 from app.services.media import VIDEO_SUFFIXES, probe_duration
+from app.services.output_paths import unique_output_path
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
 from app.engine.clipping import render_clip, ClipError, ffmpeg_available
@@ -31,17 +32,6 @@ from app.services.updater import check_for_update, stage_windows_update, launch_
 from app.ui.theme import APP_STYLE
 
 ROOT = Path(__file__).resolve().parent.parent
-
-def unique_output_path(path: Path) -> Path:
-    """Choose a non-existing output path so manual renders never overwrite prior clips."""
-    path = Path(path)
-    candidate = path
-    index = 2
-    while candidate.exists():
-        candidate = path.with_name(f"{path.stem}_{index}{path.suffix}")
-        index += 1
-    return candidate
-
 
 def panel() -> QFrame:
     frame = QFrame()
