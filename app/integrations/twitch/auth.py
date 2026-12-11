@@ -31,6 +31,7 @@ class TwitchAuth:
         self._server: HTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._started = False
+        self._expired = False
 
     @staticmethod
     def _challenge(verifier: str) -> str:
@@ -71,6 +72,8 @@ class TwitchAuth:
             deadline = time.time() + 300
             while time.time() < deadline and self._code is None and self._error is None:
                 self._server.handle_request()
+            if self._code is None and self._error is None:
+                self._expired = True
             self._server.server_close()
         self._thread = threading.Thread(target=serve, daemon=True)
         self._thread.start()
@@ -85,17 +88,22 @@ class TwitchAuth:
 
     def finish_if_ready(self) -> dict[str, Any] | None:
         if self._error:
+            message = self._error
             self.close()
-            raise TwitchError(self._error)
+            raise TwitchError(message)
+        if self._expired:
+            self.close()
+            raise TwitchError("Twitch authorization timed out. Choose Connect Twitch and try again.")
         if not self._code:
             return None
         code, self._code = self._code, None
-        data = self._post(TOKEN_URL, {
-            "client_id": self.client_id, "code": code, "code_verifier": self._verifier,
-            "grant_type": "authorization_code", "redirect_uri": REDIRECT_URI,
-        })
-        self.close()
-        return data
+        try:
+            return self._post(TOKEN_URL, {
+                "client_id": self.client_id, "code": code, "code_verifier": self._verifier,
+                "grant_type": "authorization_code", "redirect_uri": REDIRECT_URI,
+            })
+        finally:
+            self.close()
 
     def close(self):
         if self._server:
