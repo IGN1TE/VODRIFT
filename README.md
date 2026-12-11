@@ -8,7 +8,7 @@ VODRIFT is a Windows-first creator studio for turning long gaming streams into s
 
 ## Current features
 - PySide6 dashboard with Overview, VOD Library, Twitch, Clip Studio, Hardware, Publishing and Settings pages.
-- Import local MP4, MKV, MOV, AVI, WebM, M4V and TS recordings.
+- Import local MP4, MKV, MOV, AVI, WebM, M4V and TS recordings with background folder discovery and FFprobe metadata probing.
 - SQLite-backed VOD library with search and metadata.
 - Twitch PKCE OAuth connection and background archived-VOD discovery through the official Helix API, keeping the UI responsive.
 - Add Twitch VOD references to the library and open their Twitch watch page.
