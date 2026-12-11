@@ -73,13 +73,17 @@ class ImportWorker(QThread):
     finished_import = Signal(int, object)
     failed_import = Signal(str)
 
-    def __init__(self, database_path: Path, paths: list[Path]):
+    def __init__(self, database_path: Path, paths: list[Path], folder: Path | None = None):
         super().__init__()
         self.database_path = Path(database_path)
         self.paths = [Path(path) for path in paths]
+        self.folder = Path(folder) if folder is not None else None
 
     def run(self):
         try:
+            if self.folder is not None:
+                from app.services.importer import discover_videos
+                self.paths = discover_videos(self.folder, recursive=True)
             database = Database(self.database_path)
             imported = 0
             errors = []
@@ -579,18 +583,19 @@ class MainWindow(QMainWindow):
                 self.table.setItem(i,j,cell)
         self.library_status.setText(f"{len(rows)} recording(s) — Twitch entries are references; local files are required for clipping.")
 
-    def _start_import(self, paths: list[Path], label: str):
+    def _start_import(self, paths: list[Path], label: str, folder: Path | None = None):
         if self.import_worker and self.import_worker.isRunning():
             QMessageBox.information(self, "Import already running", "Let the current import finish first.")
             return
-        if not paths:
-            QMessageBox.information(self, "No videos found", "No supported video files were found in that selection.")
+        if not paths and folder is None:
+            QMessageBox.information(self, "No videos found", "No supported video files were selected.")
             return
         self.import_button.setEnabled(False)
         self.import_folder_button.setEnabled(False)
-        self.statusBar().showMessage(f"Importing {len(paths)} recording(s) in the background…")
-        self.library_status.setText(f"Scanning and probing {len(paths)} recording(s)…")
-        self.import_worker=ImportWorker(self.db.path, paths)
+        description = f"recordings from {folder}" if folder is not None else f"{len(paths)} recording(s)"
+        self.statusBar().showMessage(f"Importing {description} in the background…")
+        self.library_status.setText(f"Scanning and probing {description}…")
+        self.import_worker=ImportWorker(self.db.path, paths, folder)
         self.import_worker.finished_import.connect(self._import_ready)
         self.import_worker.failed_import.connect(self._import_failed)
         self.import_worker.start()
@@ -615,13 +620,7 @@ class MainWindow(QMainWindow):
     def import_folder(self):
         folder=QFileDialog.getExistingDirectory(self,"Choose recording folder",str(Path.home()/ "Videos"))
         if not folder:return
-        from app.services.importer import discover_videos
-        try:
-            paths=discover_videos(Path(folder),recursive=True)
-        except OSError as exc:
-            QMessageBox.warning(self,"Folder scan failed",str(exc))
-            return
-        self._start_import(paths, "folder")
+        self._start_import([], "folder", Path(folder))
 
     def show_processing_history(self):
         vod=self._selected_vod()
