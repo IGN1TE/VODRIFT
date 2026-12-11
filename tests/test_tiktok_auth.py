@@ -57,6 +57,19 @@ class TikTokOAuthTests(unittest.TestCase):
         finally:
             flow.close()
 
+    def test_pending_authorization_can_be_cancelled_without_token_exchange(self):
+        flow = auth.TikTokDesktopOAuth("client-key")
+        try:
+            flow.start()
+            cancelled = threading.Event()
+            cancelled.set()
+            with patch.object(auth, "_token_request") as exchange:
+                with self.assertRaisesRegex(auth.TikTokOAuthError, "cancelled"):
+                    flow.finish("client-secret", timeout=2, cancel_event=cancelled)
+                exchange.assert_not_called()
+        finally:
+            flow.close()
+
     def test_callback_exchanges_code_and_saves_rotating_tokens(self):
         flow = auth.TikTokDesktopOAuth("client-key")
         try:
