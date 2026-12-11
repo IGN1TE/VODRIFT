@@ -3,6 +3,7 @@ from __future__ import annotations
 import json, os
 from pathlib import Path
 from typing import Any
+from app.integrations.twitch.credentials import default_client_id
 
 def _app_dir() -> Path:
     if os.name == "nt":
@@ -18,7 +19,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "output_directory": str(Path.home() / "Videos" / "VODRIFT"),
     "auto_process": False,
     "max_parallel_jobs": 1,
-    "twitch_client_id": "",
+    "twitch_client_id": default_client_id(),
     "watch_folders_enabled": False,
     "watched_folders": [],
     "folder_watch_interval_seconds": 60,
