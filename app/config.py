@@ -23,6 +23,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "watch_folders_enabled": False,
     "watched_folders": [],
     "folder_watch_interval_seconds": 60,
+    "auto_publish_enabled": False,
+    "tiktok_privacy_level": "",
 }
 
 def load_settings() -> dict[str, Any]:
