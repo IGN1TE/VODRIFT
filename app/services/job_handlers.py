@@ -11,6 +11,7 @@ from app.editor.vertical import render_vertical_clip
 from app.engine.detectors import Detection
 from app.engine.detector_adapters import DetectorRegistry
 from app.services.creator_profiles import CreatorProfileStore
+from app.services.job_worker import JobCancelled
 from app.publishing.queue import PublishingQueue
 
 
@@ -106,6 +107,8 @@ def manual_clip_render_handler(job: dict, context, database) -> str:
             output = render_clip(source, destination, start_seconds, duration_seconds)
         if not output.is_file() or output.stat().st_size == 0:
             raise RuntimeError("The renderer did not produce a usable output file.")
+    except JobCancelled:
+        raise
     except Exception as exc:
         try:
             database.record_processing(vod_id, operation, "failed", str(exc))
