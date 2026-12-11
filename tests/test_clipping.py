@@ -14,6 +14,15 @@ class ClipTests(unittest.TestCase):
         with self.assertRaises(ClipError):
             render_clip(Path("/not/a/real/video.mp4"), Path("/tmp/out.mp4"), 0, 0)
 
+    def test_non_finite_timing_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "source.mp4"
+            source.write_bytes(b"source")
+            for start, duration in ((float("nan"), 5), (0, float("inf")), (float("-inf"), 5)):
+                with self.subTest(start=start, duration=duration):
+                    with self.assertRaisesRegex(ClipError, "finite numbers"):
+                        render_clip(source, Path(temp) / "clip.mp4", start, duration)
+
     def test_ffmpeg_timeout_becomes_actionable_clip_error(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "source.mp4"
