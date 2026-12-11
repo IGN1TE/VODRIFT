@@ -96,9 +96,9 @@ def manual_clip_render_handler(job: dict, context, database) -> str:
         raise ValueError("Manual clip job has invalid VOD or timing values.") from exc
 
     operation = "vertical_clip_render" if kind == "vertical" else "clip_render"
+    context.progress(5, "Preparing FFmpeg render…")
     database.record_processing(vod_id, operation, "running", "Queued for background FFmpeg rendering.", finished=False)
     try:
-        context.progress(5, "Preparing FFmpeg render…")
         source = Path(payload["source"])
         destination = Path(payload["destination"])
         if kind == "vertical":
