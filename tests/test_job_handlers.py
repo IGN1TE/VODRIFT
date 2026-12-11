@@ -113,7 +113,7 @@ class JobHandlerTests(unittest.TestCase):
             self.assertIn("clip.mp4", message)
             self.assertEqual(render.call_args.args[0], Path("/source.mp4"))
             self.assertEqual(context.progress_events[0][0], 5)
-            self.assertEqual(context.progress_events[-1][0], 95)
+            self.assertEqual(context.progress_events, [(5, "Preparing FFmpeg render…")])
             self.assertEqual(database.events[0][0][1:3], ("clip_render", "running"))
             self.assertEqual(database.events[-1][0][1:3], ("clip_render", "completed"))
 
