@@ -33,7 +33,7 @@ class PipelineBatchSafetyTests(unittest.TestCase):
         with (
             patch("app.pipeline.analyze_audio", return_value=self.candidates()),
             patch("app.pipeline.render_vertical_clip", side_effect=render),
-            patch("app.pipeline.schedule_two_daily", side_effect=schedule or [1, 2]),
+            patch("app.pipeline.schedule_two_daily", side_effect=schedule, return_value=[1, 2]),
         ):
             return create_daily_clip_batch(
                 self.source, self.output, object(), date(2026, 12, 10), "UTC"
