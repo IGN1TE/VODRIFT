@@ -1,7 +1,13 @@
 import unittest
+from unittest.mock import patch
 from app.integrations.twitch.auth import TwitchAuth, TwitchError
 
 class TwitchPKCETests(unittest.TestCase):
+    def test_packaged_client_id_uses_shared_build_environment_value(self):
+        from app.integrations.twitch.credentials import default_client_id
+        with patch.dict("os.environ", {"VODRIFT_TWITCH_CLIENT_ID": "shared-public-client-id"}):
+            self.assertEqual(default_client_id(), "shared-public-client-id")
+
     def test_challenge_is_url_safe_and_deterministic(self):
         challenge = TwitchAuth._challenge("test-verifier")
         self.assertEqual(challenge, TwitchAuth._challenge("test-verifier"))
