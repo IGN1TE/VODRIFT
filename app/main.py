@@ -70,6 +70,7 @@ class HighlightWorker(QThread):
 
 
 class ImportWorker(QThread):
+    progress_import = Signal(int, int, str)
     finished_import = Signal(int, object)
     failed_import = Signal(str)
 
@@ -87,12 +88,14 @@ class ImportWorker(QThread):
             database = Database(self.database_path)
             imported = 0
             errors = []
-            for path in self.paths:
+            total = len(self.paths)
+            for index, path in enumerate(self.paths, 1):
                 try:
                     database.add_vod(path.stem, path, probe_duration(path))
                     imported += 1
                 except (OSError, ValueError) as exc:
                     errors.append(f"{path.name}: {exc}")
+                self.progress_import.emit(index, total, path.name)
             self.finished_import.emit(imported, errors)
         except Exception as exc:
             self.failed_import.emit(str(exc))
@@ -596,9 +599,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Importing {description} in the background…")
         self.library_status.setText(f"Scanning and probing {description}…")
         self.import_worker=ImportWorker(self.db.path, paths, folder)
+        self.import_worker.progress_import.connect(self._import_progress)
         self.import_worker.finished_import.connect(self._import_ready)
         self.import_worker.failed_import.connect(self._import_failed)
         self.import_worker.start()
+
+    def _import_progress(self, current: int, total: int, filename: str):
+        self.library_status.setText(f"Importing {current}/{total}: {filename}")
+        self.statusBar().showMessage(f"Importing recording {current} of {total}…")
 
     def _import_ready(self, count: int, errors):
         self.import_button.setEnabled(True)
