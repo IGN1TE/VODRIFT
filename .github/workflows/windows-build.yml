@@ -11,6 +11,9 @@ on:
       - "scripts/build_installer.ps1"
       - "installer/**"
       - ".github/workflows/windows-build.yml"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: windows-latest
