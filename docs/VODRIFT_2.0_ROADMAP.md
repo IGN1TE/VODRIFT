@@ -186,3 +186,11 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - A render is accepted only when it produces a non-empty file. If a later render fails, earlier outputs from that incomplete batch are removed rather than left looking like a completed batch.
 - If the approval-queue scheduling step fails, newly rendered but unqueued files are removed. Original VODs and pre-existing clip files remain untouched.
 - Added tests for collision handling, empty renderer output, mid-batch failure cleanup and queue-failure cleanup. This improves pipeline safety; it does not yet establish gameplay-model quality, platform posting or full desktop workflow completion.
+
+
+### December 11, 2026 — first local visual-intelligence signal
+- Added an opt-in FFmpeg frame-difference adapter that samples low-resolution grayscale frames locally at 0.5 fps and finds sustained visual-activity intervals.
+- Visual activity is stored as versioned detector evidence with timestamps, confidence, sampling metadata and explicit provenance. It contributes its own bounded explainable ranking signal; it is not mislabeled as a kill, clutch, victory or other semantic gameplay event.
+- The daily pipeline accepts `use_visual_analysis=true` in its job payload. The feature adds no Python package or model download; FFmpeg is already a VODRIFT requirement. When opted in, analysis runs locally and adapter failures remain visible in detector status.
+- Added deterministic tests for activity detection, missing FFmpeg, configuration validation and score explanation.
+- Remaining work: expose a creator-facing toggle in the desktop UI, validate against representative real VODs, and consider dedicated semantic gameplay models only after measured validation.
