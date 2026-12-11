@@ -19,7 +19,7 @@ def write_srt(segments: list[dict], destination: Path) -> Path:
         if not text:
             continue
         start, end = float(segment["start"]), float(segment["end"])
-        if start < 0 or end <= start:
+        if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start:
             continue
         lines.extend([str(index), f"{stamp(start)} --> {stamp(end)}", text, ""])
     destination = Path(destination)
