@@ -561,11 +561,21 @@ class MainWindow(QMainWindow):
             self.tiktok_privacy_level.addItem(str(option), str(option))
         if options:
             index = self.tiktok_privacy_level.findData(saved)
-            self.tiktok_privacy_level.setCurrentIndex(index if index >= 0 else 0)
-            self._save_tiktok_privacy()
-            self.publish_scheduler_status.setText("TikTok creator settings loaded. Automatic submission remains " + ("enabled." if self.auto_publish_checkbox.isChecked() else "off."))
+            if index >= 0:
+                self.tiktok_privacy_level.setCurrentIndex(index)
+                self._save_tiktok_privacy()
+                self.publish_scheduler_status.setText("TikTok creator settings loaded. Automatic submission remains " + ("enabled." if self.auto_publish_checkbox.isChecked() else "off."))
+            else:
+                self.tiktok_privacy_level.setCurrentIndex(-1)
+                self.settings["tiktok_privacy_level"] = ""
+                save_settings(self.settings)
+                if self.auto_publish_checkbox.isChecked():
+                    self.auto_publish_checkbox.setChecked(False)
+                self.publish_scheduler_status.setText("Choose a privacy level for this TikTok account before enabling automatic submission.")
         else:
             self.tiktok_privacy_level.addItem("No privacy options returned", "")
+            if self.auto_publish_checkbox.isChecked():
+                self.auto_publish_checkbox.setChecked(False)
             self.publish_scheduler_status.setText("TikTok did not return any available privacy levels.")
         self.tiktok_privacy_level.blockSignals(False)
         self.auto_publish_checkbox.setEnabled(bool(load_token_bundle().get("refresh_token")) and bool(options))
