@@ -775,6 +775,13 @@ class MainWindow(QMainWindow):
             if item["id"] == selected_id:
                 self.job_table.selectRow(index)
         self.job_status.setText(f"{active} active/paused job(s) · {len(rows)} total · newest 100 shown.")
+        manual_render_active = any(
+            item["kind"] == "manual_clip_render" and item["status"] in {"queued", "running", "paused"}
+            for item in rows
+        )
+        if hasattr(self, "clip_action_button"):
+            self.clip_action_button.setEnabled(not manual_render_active)
+            self.vertical_action_button.setEnabled(not manual_render_active)
 
     def pause_selected_job(self):
         job_id = self._selected_job_id()
@@ -821,15 +828,35 @@ class MainWindow(QMainWindow):
         if event == "started":
             self.statusBar().showMessage(f"Running background job #{payload.get('id', '?')}…")
         elif event == "completed":
-            self.statusBar().showMessage(f"Job #{payload.get('id', '?')} completed. Clips are awaiting your approval.")
-            self.refresh_publish_queue()
-            self.refresh_clip_library()
+            job = payload if isinstance(payload, dict) else {}
+            if job.get("kind") == "manual_clip_render":
+                render_kind = (job.get("payload") or {}).get("kind", "clip")
+                output = (job.get("payload") or {}).get("destination", "")
+                self.refresh_clip_library()
+                self.statusBar().showMessage(f"Render job #{job.get('id', '?')} completed.", 7000)
+                if render_kind == "vertical":
+                    QMessageBox.information(
+                        self, "Vertical clip created",
+                        f"Saved a new 9:16 MP4. It has not been published.\n\n{output}\n\n"
+                        "Use Publishing to schedule it for review and approval."
+                    )
+                else:
+                    QMessageBox.information(self, "Clip created", f"Saved new clip:\n{output}")
+            else:
+                self.statusBar().showMessage(f"Job #{job.get('id', '?')} completed. Clips are awaiting your approval.")
+                self.refresh_publish_queue()
+                self.refresh_clip_library()
             QTimer.singleShot(7000, self.statusBar().clearMessage)
         elif event == "failed":
             job = payload.get("job", {})
             error = payload.get("error", "Unknown background job error")
             self.statusBar().showMessage(f"Job #{job.get('id', '?')} failed.")
-            QMessageBox.warning(self, "Background job failed", error)
+            if job.get("kind") == "manual_clip_render":
+                render_kind = (job.get("payload") or {}).get("kind", "clip")
+                title = "Vertical render failed" if render_kind == "vertical" else "Clip failed"
+                QMessageBox.warning(self, title, error)
+            else:
+                QMessageBox.warning(self, "Background job failed", error)
         elif event == "worker_error":
             self.statusBar().showMessage("Background worker encountered an internal error.")
 
