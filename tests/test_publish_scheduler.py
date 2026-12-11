@@ -32,8 +32,10 @@ class PublishSchedulerTests(unittest.TestCase):
             self.assertEqual(result.submitted, [{"item_id": due_id, "publish_id": "publish-123"}])
             self.assertEqual(result.failed, [])
             client.publish_approved.assert_called_once_with(queue, due_id, "SELF_ONLY")
-            self.assertEqual(queue.list_items()[1]["status"], "approved" if queue.list_items()[1]["id"] == future_id else queue.list_items()[1]["status"])
-            self.assertEqual(next(row for row in queue.list_items() if row["id"] == pending_id)["status"], "pending_approval")
+            states = {row["id"]: row["status"] for row in queue.list_items()}
+            self.assertEqual(states[due_id], "approved")
+            self.assertEqual(states[future_id], "approved")
+            self.assertEqual(states[pending_id], "pending_approval")
 
     def test_concurrent_publish_attempts_claim_approved_item_only_once(self):
         with tempfile.TemporaryDirectory() as folder:
