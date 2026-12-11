@@ -23,6 +23,7 @@ from app.services.media import VIDEO_SUFFIXES, probe_duration
 from app.services.output_paths import unique_output_path
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
+from app.integrations.tiktok.auth import (TikTokDesktopOAuth, TikTokOAuthError, save_app_credentials, load_app_credentials, load_token_bundle, clear_tokens as clear_tiktok_tokens)
 from app.engine.clipping import render_clip, ClipError, ffmpeg_available
 from app.engine.highlights import analyze_audio, HighlightError, save_highlights
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
@@ -142,6 +143,28 @@ class PipelineWorker(QThread):
             self.failed_pipeline.emit(str(exc))
 
 
+class TikTokAuthWorker(QThread):
+    authorization_url = Signal(str)
+    connected = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, client_key: str, client_secret: str):
+        super().__init__()
+        self.client_key = client_key
+        self.client_secret = client_secret
+
+    def run(self):
+        flow = TikTokDesktopOAuth(self.client_key, "video.publish")
+        try:
+            url = flow.start()
+            self.authorization_url.emit(url)
+            tokens = flow.finish(self.client_secret, timeout=240)
+            self.connected.emit(tokens)
+        except (TikTokOAuthError, OSError, ValueError) as exc:
+            flow.close()
+            self.failed.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -164,6 +187,7 @@ class MainWindow(QMainWindow):
         self._close_after_twitch_fetch = False
         self._close_after_jobs = False
         self.pipeline_worker = None
+        self.tiktok_auth_worker: TikTokAuthWorker | None = None
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
         self.job_worker = JobWorker(
@@ -389,7 +413,29 @@ class MainWindow(QMainWindow):
         return page
 
     def _publishing_page(self):
-        page,layout=self._page("Publishing","Two daily TikTok slots, with human approval required before anything can be posted.")
+        page,layout=self._page("Publishing","Connect TikTok, prepare two daily slots, and approve every clip before posting.")
+        account=panel(); account_form=QFormLayout(account); account_form.setContentsMargins(18,16,18,16)
+        saved_key,saved_secret=load_app_credentials()
+        self.tiktok_client_key=QLineEdit(saved_key or "")
+        self.tiktok_client_key.setPlaceholderText("TikTok Developer Client Key")
+        self.tiktok_client_secret=QLineEdit()
+        self.tiktok_client_secret.setEchoMode(QLineEdit.EchoMode.Password)
+        self.tiktok_client_secret.setPlaceholderText("TikTok Developer Client Secret")
+        account_form.addRow("Client Key",self.tiktok_client_key)
+        account_form.addRow("Client Secret",self.tiktok_client_secret)
+        account_actions=QHBoxLayout()
+        self.tiktok_connect_button=QPushButton("Connect TikTok"); self.tiktok_connect_button.setObjectName("primary")
+        self.tiktok_connect_button.clicked.connect(self.connect_tiktok)
+        self.tiktok_disconnect_button=QPushButton("Disconnect account")
+        self.tiktok_disconnect_button.clicked.connect(self.disconnect_tiktok)
+        account_actions.addWidget(self.tiktok_connect_button); account_actions.addWidget(self.tiktok_disconnect_button)
+        account_actions.addStretch(1)
+        account_form.addRow(account_actions)
+        self.tiktok_account_status=QLabel("Checking TikTok connection…")
+        self.tiktok_account_status.setObjectName("muted")
+        account_form.addRow(self.tiktok_account_status)
+        layout.addWidget(account)
+        self.refresh_tiktok_status()
         schedule=panel(); form=QFormLayout(schedule); form.setContentsMargins(18,16,18,16)
         self.post_timezone=QLineEdit(self.settings.get("posting_timezone","UTC"))
         self.post_first=QLineEdit(self.settings.get("posting_time_1","12:00"))
@@ -414,10 +460,67 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.publish_table,1)
         self.publish_status=QLabel("Clips remain pending approval until you approve them."); self.publish_status.setObjectName("muted")
         layout.addWidget(self.publish_status)
-        hint=QLabel("TikTok direct publishing still requires a registered developer app, approved video.publish scope and an authorized account. VODRIFT will not publish an unapproved clip.")
+        hint=QLabel("TikTok requires Login Kit + Content Posting API, the approved video.publish scope, and a registered desktop redirect URI such as http://127.0.0.1:*/callback/. Tokens are stored in your operating-system credential store. Every post still requires your approval.")
         hint.setObjectName("muted"); hint.setWordWrap(True); layout.addWidget(hint)
         self.refresh_publish_queue()
         return page
+
+    def refresh_tiktok_status(self):
+        if not hasattr(self, "tiktok_account_status"):
+            return
+        bundle = load_token_bundle()
+        connected = bool(bundle.get("access_token") and bundle.get("refresh_token"))
+        self.tiktok_account_status.setText(
+            "TikTok credentials are saved. Access tokens refresh automatically when needed."
+            if connected else "Not connected. Add your TikTok Developer credentials and authorize your account."
+        )
+        self.tiktok_disconnect_button.setEnabled(connected)
+        if self.tiktok_auth_worker and self.tiktok_auth_worker.isRunning():
+            self.tiktok_connect_button.setEnabled(False)
+        else:
+            self.tiktok_connect_button.setEnabled(True)
+
+    def connect_tiktok(self):
+        client_key = self.tiktok_client_key.text().strip()
+        client_secret = self.tiktok_client_secret.text().strip()
+        if not client_key or not client_secret:
+            QMessageBox.information(self, "TikTok developer credentials",
+                                    "Enter both the Client Key and Client Secret from your TikTok Developer app.")
+            return
+        try:
+            save_app_credentials(client_key, client_secret)
+        except (TikTokOAuthError, OSError) as exc:
+            QMessageBox.warning(self, "Could not save TikTok credentials", str(exc))
+            return
+        if self.tiktok_auth_worker and self.tiktok_auth_worker.isRunning():
+            return
+        self.tiktok_connect_button.setEnabled(False)
+        self.tiktok_account_status.setText("Starting secure TikTok authorization…")
+        self.tiktok_auth_worker = TikTokAuthWorker(client_key, client_secret)
+        self.tiktok_auth_worker.authorization_url.connect(self._open_tiktok_authorization)
+        self.tiktok_auth_worker.connected.connect(self._tiktok_connected)
+        self.tiktok_auth_worker.failed.connect(self._tiktok_auth_failed)
+        self.tiktok_auth_worker.finished.connect(self.refresh_tiktok_status)
+        self.tiktok_auth_worker.start()
+
+    def _open_tiktok_authorization(self, url):
+        self.tiktok_account_status.setText("Waiting for TikTok authorization in your browser…")
+        QDesktopServices.openUrl(QUrl(url))
+
+    def _tiktok_connected(self, tokens):
+        self.tiktok_client_secret.clear()
+        self.refresh_tiktok_status()
+        QMessageBox.information(self, "TikTok connected",
+                                "Your TikTok account is connected securely. VODRIFT will still require approval for every post.")
+
+    def _tiktok_auth_failed(self, message):
+        self.refresh_tiktok_status()
+        QMessageBox.warning(self, "TikTok connection failed", message)
+
+    def disconnect_tiktok(self):
+        clear_tiktok_tokens()
+        self.refresh_tiktok_status()
+        self.publish_status.setText("TikTok disconnected. Queued clips and approval states were not changed.")
 
     def refresh_publish_queue(self):
         if not hasattr(self,"publish_table"): return
