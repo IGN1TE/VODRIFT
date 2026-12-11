@@ -157,6 +157,7 @@ class MainWindow(QMainWindow):
         self.highlight_worker: HighlightWorker | None = None
         self.render_worker: RenderWorker | None = None
         self.twitch_vod_worker: TwitchVodWorker | None = None
+        self._close_after_twitch_fetch = False
         self._close_after_render = False
         self.pipeline_worker = None
         self.job_signals = JobSignals(self)
@@ -764,11 +765,17 @@ class MainWindow(QMainWindow):
         self._close_after_render = False
         self.close()
 
+    def _close_when_twitch_fetch_finishes(self):
+        self._close_after_twitch_fetch = False
+        self.close()
+
     def closeEvent(self, event):
         if getattr(self, "twitch_vod_worker", None) and self.twitch_vod_worker.isRunning():
             event.ignore()
             self.statusBar().showMessage("Waiting for the Twitch VOD request to finish before closing.")
-            self.twitch_vod_worker.finished.connect(self.close)
+            if not self._close_after_twitch_fetch:
+                self._close_after_twitch_fetch = True
+                self.twitch_vod_worker.finished.connect(self._close_when_twitch_fetch_finishes)
             return
         if getattr(self, "render_worker", None) and self.render_worker.isRunning():
             event.ignore()
