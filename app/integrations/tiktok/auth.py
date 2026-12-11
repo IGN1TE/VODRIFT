@@ -40,8 +40,11 @@ def save_app_credentials(client_key: str, client_secret: str) -> None:
     client_secret = client_secret.strip()
     if not client_key or not client_secret:
         raise TikTokOAuthError("TikTok Client Key and Client Secret are both required.")
-    keyring.set_password(SERVICE, "client_key", client_key)
-    keyring.set_password(SERVICE, "client_secret", client_secret)
+    try:
+        keyring.set_password(SERVICE, "client_key", client_key)
+        keyring.set_password(SERVICE, "client_secret", client_secret)
+    except Exception as exc:
+        raise TikTokOAuthError(f"Could not save TikTok developer credentials to the OS credential store: {exc}") from exc
 
 
 def load_app_credentials() -> tuple[str | None, str | None]:
@@ -66,8 +69,11 @@ def save_token_bundle(tokens: dict[str, Any]) -> None:
         "scope": str(tokens.get("scope", "")),
     }
     # Store the rotated refresh token before exposing the new access token.
-    for name, value in values.items():
-        keyring.set_password(SERVICE, name, value)
+    try:
+        for name, value in values.items():
+            keyring.set_password(SERVICE, name, value)
+    except Exception as exc:
+        raise TikTokOAuthError(f"Could not save TikTok tokens to the OS credential store: {exc}") from exc
 
 
 def load_token_bundle() -> dict[str, str | None]:
