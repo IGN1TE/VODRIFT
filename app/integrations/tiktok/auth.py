@@ -56,10 +56,12 @@ def save_token_bundle(tokens: dict[str, Any]) -> None:
         raise TikTokOAuthError("TikTok did not return both access and refresh tokens.")
     now = int(time.time())
     values = {
-        "access_token": access,
+        # Persist the rotated refresh token first: TikTok invalidates the old one
+        # as soon as it issues a replacement.
         "refresh_token": refresh,
-        "access_expires_at": str(now + int(tokens.get("expires_in", 0))),
         "refresh_expires_at": str(now + int(tokens.get("refresh_expires_in", 0))),
+        "access_token": access,
+        "access_expires_at": str(now + int(tokens.get("expires_in", 0))),
         "open_id": str(tokens.get("open_id", "")),
         "scope": str(tokens.get("scope", "")),
     }
@@ -107,8 +109,15 @@ def _token_request(payload: dict[str, str], opener: Callable = urllib.request.ur
         raise TikTokOAuthError(f"TikTok token endpoint returned HTTP {exc.code}: {detail}") from exc
     except (OSError, ValueError, TypeError) as exc:
         raise TikTokOAuthError(f"Could not complete TikTok token request: {exc}") from exc
-    if not isinstance(result, dict) or result.get("error") not in (None, "", "ok"):
-        detail = result.get("error_description") or result.get("message") or result.get("error")
+    if not isinstance(result, dict):
+        raise TikTokOAuthError("TikTok token endpoint returned an invalid response.")
+    error = result.get("error")
+    if isinstance(error, dict):
+        error_code = error.get("code")
+        if error_code not in (None, "", "ok"):
+            raise TikTokOAuthError(f"TikTok token request failed: {error.get('message') or error_code}")
+    elif error not in (None, "", "ok"):
+        detail = result.get("error_description") or result.get("message") or error
         raise TikTokOAuthError(f"TikTok token request failed: {detail}")
     return result
 
