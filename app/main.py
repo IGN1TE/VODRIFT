@@ -159,6 +159,7 @@ class MainWindow(QMainWindow):
         self.twitch_vod_worker: TwitchVodWorker | None = None
         self._close_after_twitch_fetch = False
         self._close_after_render = False
+        self._close_after_jobs = False
         self.pipeline_worker = None
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
@@ -184,6 +185,9 @@ class MainWindow(QMainWindow):
         self.auth_timer.timeout.connect(self._poll_twitch_auth)
         self.job_refresh_timer = QTimer(self)
         self.job_refresh_timer.setInterval(1500)
+        self.shutdown_timer = QTimer(self)
+        self.shutdown_timer.setInterval(250)
+        self.shutdown_timer.timeout.connect(self._finish_close_when_jobs_stop)
         self.job_refresh_timer.timeout.connect(self.refresh_job_table)
         self.show_page(0)
         self.job_worker.start()
@@ -769,6 +773,12 @@ class MainWindow(QMainWindow):
         self._close_after_twitch_fetch = False
         self.close()
 
+    def _finish_close_when_jobs_stop(self):
+        if not self.job_worker.running:
+            self.shutdown_timer.stop()
+            self._close_after_jobs = False
+            self.close()
+
     def closeEvent(self, event):
         if getattr(self, "twitch_vod_worker", None) and self.twitch_vod_worker.isRunning():
             event.ignore()
@@ -776,6 +786,14 @@ class MainWindow(QMainWindow):
             if not self._close_after_twitch_fetch:
                 self._close_after_twitch_fetch = True
                 self.twitch_vod_worker.finished.connect(self._close_when_twitch_fetch_finishes)
+            return
+        if getattr(self, "job_worker", None) and self.job_worker.running:
+            event.ignore()
+            self.statusBar().showMessage("Finishing the active background task safely before closing…")
+            if not self._close_after_jobs:
+                self._close_after_jobs = True
+                self.job_worker.stop(timeout=0)
+                self.shutdown_timer.start()
             return
         if getattr(self, "render_worker", None) and self.render_worker.isRunning():
             event.ignore()
