@@ -1,6 +1,6 @@
 """Vertical short-form rendering and subtitle helpers powered by FFmpeg."""
 from __future__ import annotations
-import shutil, subprocess, tempfile
+import math, shutil, subprocess, tempfile
 from pathlib import Path
 
 class EditError(RuntimeError):
@@ -37,6 +37,8 @@ def render_vertical_clip(source: Path, destination: Path, start_seconds: float,
         raise EditError("The selected source video does not exist.")
     if not ffmpeg:
         raise EditError("FFmpeg is required and must be available on PATH.")
+    if not math.isfinite(start_seconds) or not math.isfinite(duration_seconds):
+        raise EditError("Clip start and duration must be finite numbers.")
     if start_seconds < 0 or duration_seconds <= 0:
         raise EditError("Clip start must be zero or greater and duration must be positive.")
     if width <= 0 or height <= 0 or width % 2 or height % 2:
@@ -128,6 +130,8 @@ def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
         raise EditError("Gameplay and facecam source files must both exist.")
     if not ffmpeg:
         raise EditError("FFmpeg is required and must be available on PATH.")
+    if not math.isfinite(start_seconds) or not math.isfinite(duration_seconds):
+        raise EditError("Clip start and duration must be finite numbers.")
     if start_seconds < 0 or duration_seconds <= 0:
         raise EditError("Clip start must be zero or greater and duration must be positive.")
     graph = layered_filter_graph(width, height, layout=layout, background=background)
@@ -146,9 +150,14 @@ def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
                    "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(destination)]
         # The graph's final overlay is labeled explicitly for a stable map target.
         command[command.index("-filter_complex") + 1] = filters.replace("format=yuv420p", "format=yuv420p[outv]")
-        result = subprocess.run(command, capture_output=True, text=True,
-                                timeout=max(240, int(duration_seconds * 12)), check=False)
-        if result.returncode != 0 or not destination.exists():
+        try:
+            result = subprocess.run(command, capture_output=True, text=True,
+                                    timeout=max(240, int(duration_seconds * 12)), check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise EditError("FFmpeg timed out before the layered vertical clip finished rendering.") from exc
+        except OSError as exc:
+            raise EditError(f"Could not start FFmpeg: {exc}") from exc
+        if result.returncode != 0 or not destination.is_file() or destination.stat().st_size == 0:
             raise EditError((result.stderr or "FFmpeg could not render layered vertical video.")[-1800:])
         return destination
     finally:
