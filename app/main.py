@@ -32,6 +32,17 @@ from app.ui.theme import APP_STYLE
 
 ROOT = Path(__file__).resolve().parent.parent
 
+def unique_output_path(path: Path) -> Path:
+    """Choose a non-existing output path so manual renders never overwrite prior clips."""
+    path = Path(path)
+    candidate = path
+    index = 2
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}_{index}{path.suffix}")
+        index += 1
+    return candidate
+
+
 def panel() -> QFrame:
     frame = QFrame()
     frame.setObjectName("panel")
@@ -978,7 +989,7 @@ class MainWindow(QMainWindow):
         if not ok:return
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
-        destination=folder/f"{safe}_clip_{int(start)}s.mp4"
+        destination=unique_output_path(folder/f"{safe}_clip_{int(start)}s.mp4")
         self._start_clip_render("clip", source, destination, start, duration)
 
     def create_vertical_clip_from_selection(self):
@@ -996,13 +1007,17 @@ class MainWindow(QMainWindow):
         if not ok:return
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
-        destination=folder/f"{safe}_vertical_{int(start)}s.mp4"
+        destination=unique_output_path(folder/f"{safe}_vertical_{int(start)}s.mp4")
         self._start_clip_render("vertical", source, destination, start, duration)
 
     def refresh_clip_library(self):
         if not hasattr(self,"clip_table"):return
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
-        files=sorted(folder.glob("*_clip_*.mp4"),key=lambda p:p.stat().st_mtime,reverse=True) if folder.exists() else []
+        files=sorted(
+            [*folder.glob("*_clip_*.mp4"), *folder.glob("*_vertical_*.mp4")],
+            key=lambda p:p.stat().st_mtime,
+            reverse=True,
+        ) if folder.exists() else []
         self.clip_table.setRowCount(len(files))
         for i,path in enumerate(files[:100]):
             self.clip_table.setItem(i,0,QTableWidgetItem(path.name))
