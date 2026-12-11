@@ -18,7 +18,13 @@ def render_clip(source: Path, destination: Path, start_seconds: float, duration_
     command = ["ffmpeg", "-hide_banner", "-y", "-ss", str(start_seconds), "-i", str(source),
                "-t", str(duration_seconds), "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264",
                "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-movflags", "+faststart", str(destination)]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=max(180, int(duration_seconds*8)))
+    try:
+        result = subprocess.run(command, capture_output=True, text=True,
+                                timeout=max(180, int(duration_seconds * 8)))
+    except subprocess.TimeoutExpired as exc:
+        raise ClipError("FFmpeg timed out before the clip finished rendering.") from exc
+    except OSError as exc:
+        raise ClipError(f"Could not start FFmpeg: {exc}") from exc
     if result.returncode != 0:
         raise ClipError((result.stderr or "FFmpeg failed")[-1500:])
     if not destination.is_file() or destination.stat().st_size == 0:
