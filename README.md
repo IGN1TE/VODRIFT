@@ -12,7 +12,7 @@ VODRIFT is a Windows-first creator studio for turning long gaming streams into s
 - SQLite-backed VOD library with search and metadata.
 - Twitch PKCE OAuth connection and archived VOD discovery through the official Helix API.
 - Add Twitch VOD references to the library and open their Twitch watch page.
-- Basic FFmpeg trim workflow and 9:16 vertical H.264/AAC rendering.
+- Basic FFmpeg trim workflow and 9:16 vertical H.264/AAC rendering on background threads, keeping the desktop UI responsive.
 - Optional SRT caption burn-in for vertical renders.
 - Audio-activity highlight candidates with timestamped heuristic scores.
 - Optional faster-whisper speech recognition and phrase-cue scoring; not installed by default.
