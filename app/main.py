@@ -821,10 +821,13 @@ class MainWindow(QMainWindow):
         self.update_status.setObjectName("muted")
         update_row.addWidget(self.update_status,1)
         layout.addLayout(update_row)
+        self.visual_ai_checkbox=QCheckBox("Analyze visual activity to improve highlight ranking (local, lightweight)")
+        self.visual_ai_checkbox.setChecked(bool(self.settings.get("use_visual_analysis",True)))
+        form.addRow("Visual intelligence",self.visual_ai_checkbox)
         self.speech_ai_checkbox=QCheckBox("Use optional Whisper speech cues in automatic clip selection")
         self.speech_ai_checkbox.setChecked(bool(self.settings.get("use_speech_ai",False)))
-        form.addRow("AI analysis",self.speech_ai_checkbox)
-        tip=QLabel("Lite is CPU-first and conservative. Whisper speech cues require the optional faster-whisper package and download a model on first use.")
+        form.addRow("Speech intelligence",self.speech_ai_checkbox)
+        tip=QLabel("Visual intelligence samples small grayscale frames locally with FFmpeg. It detects sustained motion/activity, not specific kills or game events. Whisper speech cues require the optional faster-whisper package and download a model on first use.")
         tip.setObjectName("muted"); tip.setWordWrap(True); layout.addWidget(tip); layout.addStretch(1)
         return page
 
@@ -1007,6 +1010,7 @@ class MainWindow(QMainWindow):
                 "first_post": first.isoformat(),
                 "second_post": second.isoformat(),
                 "use_speech": bool(self.settings.get("use_speech_ai", False)),
+                "use_visual_analysis": bool(self.settings.get("use_visual_analysis", True)),
             })
         except (JobError, OSError, ValueError) as exc:
             self.db.record_processing(vod["id"], "daily_clip_pipeline", "failed", str(exc))
@@ -1504,6 +1508,7 @@ class MainWindow(QMainWindow):
         self.settings["profile"]=self.profile_combo.currentText()
         self.settings["output_directory"]=self.output_edit.text().strip()
         self.settings["use_speech_ai"]=self.speech_ai_checkbox.isChecked()
+        self.settings["use_visual_analysis"]=self.visual_ai_checkbox.isChecked()
         self.settings["watch_folders_enabled"]=self.watch_folders_checkbox.isChecked()
         self.settings["watched_folders"]=[item.strip() for item in self.watch_folders_edit.text().split(";") if item.strip()]
         save_settings(self.settings)
