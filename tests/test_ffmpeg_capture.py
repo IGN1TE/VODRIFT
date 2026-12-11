@@ -89,7 +89,7 @@ class FFmpegCaptureCommandTests(unittest.TestCase):
             segment = root / 'capture-000001.mkv'
             segment.write_bytes(b'captured-media')
             listing = root / 'capture-segments.csv'
-            listing.write_text(f'{segment},0.0,5.0\\n', encoding='utf-8')
+            listing.write_text(f'{segment},0.0,5.0\n', encoding='utf-8')
             seen = []
             capture = FFmpegLiveCapture(buffer, ['-i', 'rtmp://127.0.0.1/live'],
                                         ffmpeg_path='ffmpeg', on_segment=seen.append)
