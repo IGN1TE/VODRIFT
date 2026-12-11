@@ -29,8 +29,12 @@ def load_settings() -> dict[str, Any]:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     try:
         saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else {}
-        if not isinstance(saved, dict): saved = {}
-        merged = {**DEFAULT_SETTINGS, **saved}\n        if not str(merged.get("twitch_client_id", "")).strip():\n            merged["twitch_client_id"] = default_client_id()\n        return merged
+        if not isinstance(saved, dict):
+            saved = {}
+        merged = {**DEFAULT_SETTINGS, **saved}
+        if not str(merged.get("twitch_client_id", "")).strip():
+            merged["twitch_client_id"] = default_client_id()
+        return merged
     except (OSError, json.JSONDecodeError):
         return DEFAULT_SETTINGS.copy()
 
