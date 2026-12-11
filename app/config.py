@@ -18,6 +18,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "profile": "Auto",
     "output_directory": str(Path.home() / "Videos" / "VODRIFT"),
     "auto_process": False,
+    "use_visual_analysis": True,
     "max_parallel_jobs": 1,
     "twitch_client_id": default_client_id(),
     "watch_folders_enabled": False,
