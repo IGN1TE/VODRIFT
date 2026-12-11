@@ -154,8 +154,7 @@ class JobHandlerTests(unittest.TestCase):
             with self.assertRaises(JobCancelled):
                 manual_clip_render_handler(job, StoppingContext(), database)
         render.assert_not_called()
-        self.assertEqual(len(database.events), 1)
-        self.assertEqual(database.events[0][0][1:3], ("clip_render", "running"))
+        self.assertEqual(database.events, [])
 
 
 
