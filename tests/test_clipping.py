@@ -1,5 +1,6 @@
 import unittest
 import tempfile
+import subprocess
 from pathlib import Path
 from unittest.mock import patch, Mock
 from app.engine.clipping import ClipError, render_clip
@@ -18,7 +19,7 @@ class ClipTests(unittest.TestCase):
             source = Path(temp) / "source.mp4"
             source.write_bytes(b"source")
             with patch("app.engine.clipping.ffmpeg_available", return_value=True), \
-                 patch("app.engine.clipping.subprocess.run", side_effect=__import__("subprocess").TimeoutExpired("ffmpeg", 180)):
+                 patch("app.engine.clipping.subprocess.run", side_effect=subprocess.TimeoutExpired("ffmpeg", 180)):
                 with self.assertRaisesRegex(ClipError, "timed out"):
                     render_clip(source, Path(temp) / "clip.mp4", 0, 5)
 
