@@ -27,6 +27,7 @@ from app.integrations.tiktok.auth import (TikTokDesktopOAuth, TikTokOAuthError, 
 from app.engine.clipping import render_clip, ClipError, ffmpeg_available
 from app.engine.highlights import analyze_audio, HighlightError, save_highlights
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
+from app.publishing.exporter import export_approved_clips
 from app.publishing.runner import submit_due_approved, reconcile_publishing
 from app.editor.vertical import render_vertical_clip, EditError
 from app.pipeline import create_daily_clip_batch, PipelineError
@@ -494,7 +495,8 @@ class MainWindow(QMainWindow):
         approve=QPushButton("Approve selected"); approve.clicked.connect(self.approve_queue_item)
         reject=QPushButton("Reject selected"); reject.clicked.connect(self.reject_queue_item)
         refresh=QPushButton("Refresh"); refresh.clicked.connect(self.refresh_publish_queue)
-        for button in (add,approve,reject,refresh): actions.addWidget(button)
+        export_btn=QPushButton("Export approved clips for TikTok"); export_btn.clicked.connect(self.export_approved_clips)
+        for button in (add,approve,reject,refresh,export_btn): actions.addWidget(button)
         actions.addStretch(1); layout.addLayout(actions)
         self.publish_table=QTableWidget(0,5)
         self.publish_table.setHorizontalHeaderLabels(["Status","Scheduled","Video","Caption","Queue ID"])
@@ -731,6 +733,22 @@ class MainWindow(QMainWindow):
                 f"Added two clips to today's schedule. Both are pending your approval.\nQueue IDs: {ids[0]}, {ids[1]}")
         except (ValueError,QueueError) as exc:
             QMessageBox.warning(self,"Could not schedule clips",str(exc))
+
+    def export_approved_clips(self):
+        destination = QFileDialog.getExistingDirectory(
+            self, "Choose TikTok-ready export folder",
+            str(Path(self.settings.get("output_directory", str(Path.home()/"Videos"/"VODRIFT"))) / "TikTok Uploads"))
+        if not destination:
+            return
+        try:
+            exported = export_approved_clips(self.publish_queue, Path(destination))
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(destination).resolve())))
+            QMessageBox.information(
+                self, "Clips ready for TikTok",
+                f"Exported {len(exported)} approved clip(s) to:\\n{destination}\\n\\n"
+                "The original videos are unchanged. Open TikTok and upload these MP4 files manually.")
+        except (QueueError, OSError) as exc:
+            QMessageBox.warning(self, "Could not export clips", str(exc))
 
     def approve_queue_item(self):
         item_id=self._selected_queue_id()
