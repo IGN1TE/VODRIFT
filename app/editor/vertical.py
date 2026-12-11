@@ -54,9 +54,14 @@ def render_vertical_clip(source: Path, destination: Path, start_seconds: float,
                    "-t", str(duration_seconds), "-map", "0:v:0", "-map", "0:a?",
                    "-vf", vf, "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
                    "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(destination)]
-        result = subprocess.run(command, capture_output=True, text=True,
-                                timeout=max(240, int(duration_seconds * 12)), check=False)
-        if result.returncode != 0 or not destination.exists():
+        try:
+            result = subprocess.run(command, capture_output=True, text=True,
+                                    timeout=max(240, int(duration_seconds * 12)), check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise EditError("FFmpeg timed out before the vertical clip finished rendering.") from exc
+        except OSError as exc:
+            raise EditError(f"Could not start FFmpeg: {exc}") from exc
+        if result.returncode != 0 or not destination.exists() or destination.stat().st_size == 0:
             raise EditError((result.stderr or "FFmpeg could not render the vertical clip.")[-1800:])
         return destination
     finally:
