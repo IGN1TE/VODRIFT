@@ -1,6 +1,6 @@
 """FFmpeg clip rendering from local VOD files."""
 from __future__ import annotations
-import shutil, subprocess
+import math, shutil, subprocess
 from pathlib import Path
 
 class ClipError(RuntimeError):
@@ -13,7 +13,10 @@ def render_clip(source: Path, destination: Path, start_seconds: float, duration_
     source, destination = Path(source), Path(destination)
     if not source.is_file(): raise ClipError("The selected local video file could not be found.")
     if not ffmpeg_available(): raise ClipError("FFmpeg is not installed or is not available on PATH.")
-    if start_seconds < 0 or duration_seconds <= 0: raise ClipError("Clip start and duration must be positive.")
+    if not math.isfinite(start_seconds) or not math.isfinite(duration_seconds):
+        raise ClipError("Clip start and duration must be finite numbers.")
+    if start_seconds < 0 or duration_seconds <= 0:
+        raise ClipError("Clip start must be zero or greater and duration must be positive.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     command = ["ffmpeg", "-hide_banner", "-y", "-ss", str(start_seconds), "-i", str(source),
                "-t", str(duration_seconds), "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264",
