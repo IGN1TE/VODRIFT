@@ -69,6 +69,34 @@ class HighlightWorker(QThread):
 
 
 
+class RenderWorker(QThread):
+    finished_render = Signal(str, str)
+    failed_render = Signal(str, str)
+
+    def __init__(self, kind: str, source: Path, destination: Path,
+                 start_seconds: float, duration_seconds: float):
+        super().__init__()
+        self.kind = kind
+        self.source = source
+        self.destination = destination
+        self.start_seconds = start_seconds
+        self.duration_seconds = duration_seconds
+
+    def run(self):
+        try:
+            if self.kind == "vertical":
+                output = render_vertical_clip(
+                    self.source, self.destination, self.start_seconds, self.duration_seconds
+                )
+            else:
+                output = render_clip(
+                    self.source, self.destination, self.start_seconds, self.duration_seconds
+                )
+            self.finished_render.emit(str(output), self.kind)
+        except (ClipError, EditError, OSError, ValueError) as exc:
+            self.failed_render.emit(str(exc), self.kind)
+
+
 class PipelineWorker(QThread):
     finished_pipeline = Signal(object)
     failed_pipeline = Signal(str)
@@ -109,6 +137,8 @@ class MainWindow(QMainWindow):
         self.twitch_auth: TwitchAuth | None = None
         self.twitch_vods: list[dict] = []
         self.highlight_worker: HighlightWorker | None = None
+        self.render_worker: RenderWorker | None = None
+        self._close_after_render = False
         self.pipeline_worker = None
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
@@ -258,8 +288,9 @@ class MainWindow(QMainWindow):
         add_folder=QPushButton("Import folder"); add_folder.clicked.connect(self.import_folder)
         history=QPushButton("Processing history"); history.clicked.connect(self.show_processing_history)
         open_btn=QPushButton("Open"); open_btn.clicked.connect(self.open_selected)
-        clip=QPushButton("Create clip"); clip.clicked.connect(self.create_clip_from_selection)
-        vertical=QPushButton("Create vertical TikTok clip"); vertical.clicked.connect(self.create_vertical_clip_from_selection)
+        self.clip_action_button=QPushButton("Create clip"); self.clip_action_button.clicked.connect(self.create_clip_from_selection)
+        self.vertical_action_button=QPushButton("Create vertical TikTok clip"); self.vertical_action_button.clicked.connect(self.create_vertical_clip_from_selection)
+        clip=self.clip_action_button; vertical=self.vertical_action_button
         analyze=QPushButton("Find highlights"); analyze.clicked.connect(self.analyze_selected_vod)
         batch=QPushButton("Auto-create 2 daily clips"); batch.clicked.connect(self.create_daily_batch_selected)
         remove=QPushButton("Remove entry"); remove.clicked.connect(self.remove_selected)
@@ -710,7 +741,18 @@ class MainWindow(QMainWindow):
         elif event == "worker_error":
             self.statusBar().showMessage("Background worker encountered an internal error.")
 
+    def _close_when_render_finishes(self):
+        self._close_after_render = False
+        self.close()
+
     def closeEvent(self, event):
+        if getattr(self, "render_worker", None) and self.render_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("A render is still running. VODRIFT will close when it finishes.")
+            if not self._close_after_render:
+                self._close_after_render = True
+                self.render_worker.finished.connect(self._close_when_render_finishes)
+            return
         if getattr(self, "folder_watcher", None):
             self.folder_watcher.stop(timeout=5.0)
         if getattr(self, "job_refresh_timer", None):
@@ -763,6 +805,42 @@ class MainWindow(QMainWindow):
         self.statusBar().clearMessage()
         QMessageBox.warning(self, "Highlight analysis failed", message)
 
+    def _start_clip_render(self, kind: str, source: Path, destination: Path,
+                           start: float, duration: float):
+        if self.render_worker and self.render_worker.isRunning():
+            QMessageBox.information(self, "Render already running",
+                                    "Let the current clip finish before starting another render.")
+            return
+        self.clip_action_button.setEnabled(False)
+        self.vertical_action_button.setEnabled(False)
+        label = "9:16 vertical clip" if kind == "vertical" else "clip"
+        self.statusBar().showMessage(f"Rendering {label} in the background… You can keep using VODRIFT.")
+        self.render_worker = RenderWorker(kind, source, destination, start, duration)
+        self.render_worker.finished_render.connect(self._render_ready)
+        self.render_worker.failed_render.connect(self._render_failed)
+        self.render_worker.start()
+
+    def _render_ready(self, output: str, kind: str):
+        self.clip_action_button.setEnabled(True)
+        self.vertical_action_button.setEnabled(True)
+        self.refresh_clip_library()
+        self.statusBar().showMessage("Render complete.", 7000)
+        if kind == "vertical":
+            QMessageBox.information(
+                self, "Vertical clip created",
+                f"Saved a new 9:16 MP4. It has not been published.\n\n{output}\n\n"
+                "Use Publishing to schedule it for review and approval."
+            )
+        else:
+            QMessageBox.information(self, "Clip created", f"Saved new clip:\n{output}")
+
+    def _render_failed(self, message: str, kind: str):
+        self.clip_action_button.setEnabled(True)
+        self.vertical_action_button.setEnabled(True)
+        self.statusBar().showMessage("Render failed.", 7000)
+        title = "Vertical render failed" if kind == "vertical" else "Clip failed"
+        QMessageBox.warning(self, title, message)
+
     def create_clip_from_selection(self):
         vod=self._selected_vod()
         if not vod:
@@ -779,15 +857,7 @@ class MainWindow(QMainWindow):
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
         destination=folder/f"{safe}_clip_{int(start)}s.mp4"
-        try:
-            self.statusBar().showMessage("Rendering clip with FFmpeg…")
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            output=render_clip(source,destination,start,duration)
-            QMessageBox.information(self,"Clip created",f"Saved new clip:\n{output}")
-        except ClipError as exc:QMessageBox.warning(self,"Clip failed",str(exc))
-        finally:
-            QApplication.restoreOverrideCursor(); self.statusBar().clearMessage()
-            self.refresh_clip_library()
+        self._start_clip_render("clip", source, destination, start, duration)
 
     def create_vertical_clip_from_selection(self):
         vod=self._selected_vod()
@@ -805,16 +875,7 @@ class MainWindow(QMainWindow):
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
         destination=folder/f"{safe}_vertical_{int(start)}s.mp4"
-        try:
-            self.statusBar().showMessage("Rendering 9:16 vertical clip…")
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            output=render_vertical_clip(source,destination,start,duration)
-            QMessageBox.information(self,"Vertical clip created",
-                f"Saved a new 9:16 MP4. It has not been published.\n\n{output}\n\nUse Publishing to schedule it for review and approval.")
-        except EditError as exc: QMessageBox.warning(self,"Vertical render failed",str(exc))
-        finally:
-            QApplication.restoreOverrideCursor(); self.statusBar().clearMessage()
-            self.refresh_clip_library()
+        self._start_clip_render("vertical", source, destination, start, duration)
 
     def refresh_clip_library(self):
         if not hasattr(self,"clip_table"):return
