@@ -30,7 +30,7 @@ def load_settings() -> dict[str, Any]:
     try:
         saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else {}
         if not isinstance(saved, dict): saved = {}
-        return {**DEFAULT_SETTINGS, **saved}
+        merged = {**DEFAULT_SETTINGS, **saved}\n        if not str(merged.get("twitch_client_id", "")).strip():\n            merged["twitch_client_id"] = default_client_id()\n        return merged
     except (OSError, json.JSONDecodeError):
         return DEFAULT_SETTINGS.copy()
 
