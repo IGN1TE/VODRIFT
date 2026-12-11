@@ -584,7 +584,8 @@ class MainWindow(QMainWindow):
             self.publish_timer.start()
             self._tick_auto_publish()
         else:
-            self.publish_timer.stop()
+            if getattr(self, "publish_timer", None):
+                self.publish_timer.stop()
             self.publish_scheduler_status.setText("Automatic publishing is off. Approved clips remain queued.")
 
     def _tick_auto_publish(self):
