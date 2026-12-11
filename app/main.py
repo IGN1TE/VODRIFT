@@ -625,6 +625,10 @@ class MainWindow(QMainWindow):
             if connected else "Not connected. Add your TikTok Developer credentials and authorize your account."
         )
         self.tiktok_disconnect_button.setEnabled(connected)
+        if hasattr(self, "auto_publish_checkbox"):
+            self.auto_publish_checkbox.setEnabled(connected and bool(self.tiktok_privacy_level.currentData()))
+            if not connected and self.auto_publish_checkbox.isChecked():
+                self.auto_publish_checkbox.setChecked(False)
         if self.tiktok_auth_worker and self.tiktok_auth_worker.isRunning():
             self.tiktok_connect_button.setEnabled(False)
         else:
