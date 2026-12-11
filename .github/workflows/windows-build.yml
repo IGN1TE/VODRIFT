@@ -11,6 +11,7 @@ on:
       - "scripts/build_installer.ps1"
       - "installer/**"
       - ".github/workflows/windows-build.yml"
+      - "docs/TWITCH_SETUP.md"
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
