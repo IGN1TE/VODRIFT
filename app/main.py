@@ -803,14 +803,15 @@ class MainWindow(QMainWindow):
                 output = (job.get("payload") or {}).get("destination", "")
                 self.refresh_clip_library()
                 self.statusBar().showMessage(f"Render job #{job.get('id', '?')} completed.", 7000)
-                if render_kind == "vertical":
-                    QMessageBox.information(
-                        self, "Vertical clip created",
-                        f"Saved a new 9:16 MP4. It has not been published.\n\n{output}\n\n"
-                        "Use Publishing to schedule it for review and approval."
-                    )
-                else:
-                    QMessageBox.information(self, "Clip created", f"Saved new clip:\n{output}")
+                if not self._close_after_jobs:
+                    if render_kind == "vertical":
+                        QMessageBox.information(
+                            self, "Vertical clip created",
+                            f"Saved a new 9:16 MP4. It has not been published.\n\n{output}\n\n"
+                            "Use Publishing to schedule it for review and approval."
+                        )
+                    else:
+                        QMessageBox.information(self, "Clip created", f"Saved new clip:\n{output}")
             else:
                 self.statusBar().showMessage(f"Job #{job.get('id', '?')} completed. Clips are awaiting your approval.")
                 self.refresh_publish_queue()
@@ -820,12 +821,13 @@ class MainWindow(QMainWindow):
             job = payload.get("job", {})
             error = payload.get("error", "Unknown background job error")
             self.statusBar().showMessage(f"Job #{job.get('id', '?')} failed.")
-            if job.get("kind") == "manual_clip_render":
-                render_kind = (job.get("payload") or {}).get("kind", "clip")
-                title = "Vertical render failed" if render_kind == "vertical" else "Clip failed"
-                QMessageBox.warning(self, title, error)
-            else:
-                QMessageBox.warning(self, "Background job failed", error)
+            if not self._close_after_jobs:
+                if job.get("kind") == "manual_clip_render":
+                    render_kind = (job.get("payload") or {}).get("kind", "clip")
+                    title = "Vertical render failed" if render_kind == "vertical" else "Clip failed"
+                    QMessageBox.warning(self, title, error)
+                else:
+                    QMessageBox.warning(self, "Background job failed", error)
         elif event == "worker_error":
             self.statusBar().showMessage("Background worker encountered an internal error.")
 
