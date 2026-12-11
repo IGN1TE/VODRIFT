@@ -12,7 +12,7 @@ This is the most reliable workflow for a streamer who controls their broadcast:
 4. Keep the recording quality appropriate for available disk space. Recording at the same quality as the stream is a sensible starting point.
 5. In OBS, enable **Automatically remux to MP4** only if the downstream workflow specifically requires MP4. VODRIFT supports MKV input, so remuxing is not required for local analysis.
 6. In VODRIFT, add that recording folder to **Settings → Watched folders**.
-7. Start streaming and recording in OBS. After OBS finalizes the recording, VODRIFT's folder watcher can discover and import it.
+7. Start streaming and recording in OBS. After OBS finalizes the recording, VODRIFT's folder watcher can discover and import it. The watcher requires the file's size and modification time to remain unchanged across two scans, so a growing recording is not opened for analysis.
 8. Select the imported recording in VOD Library and run highlight detection or the clip pipeline.
 
 ## Why record locally?
@@ -24,7 +24,7 @@ This is the most reliable workflow for a streamer who controls their broadcast:
 
 ## Current limitations
 
-- The watched-folder importer should be treated as importing completed recordings. Do not process a file while OBS is still writing to it.
+- Automatic watched-folder import waits for a recording to stabilize across two scans. The default scan interval is 60 seconds, so import can happen roughly one to two minutes after OBS stops writing.
 - Twitch connection currently discovers archived VOD metadata and links to the watch page; it does not download the VOD media.
 - TikTok LIVE replay acquisition is not implemented. Access depends on TikTok's supported creator tools and export options; VODRIFT should only import a replay file the creator can legitimately obtain.
 - VODRIFT does not yet control OBS or start/stop its recording automatically.
