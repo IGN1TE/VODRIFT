@@ -4,6 +4,7 @@ import json, math, mimetypes, urllib.error, urllib.request
 from pathlib import Path
 from typing import Any
 import keyring
+from app.integrations.tiktok.auth import get_valid_access_token, TikTokOAuthError
 from app.publishing.queue import PublishingQueue, QueueError
 
 SERVICE = "VODRIFT-TikTok"
@@ -28,9 +29,15 @@ def load_access_token() -> str | None:
 
 class TikTokClient:
     def __init__(self, access_token: str | None = None):
-        self.access_token = access_token or load_access_token()
-        if not self.access_token:
-            raise TikTokError("TikTok is not connected. Authorize a Content Posting API account first.")
+        # Explicit tokens remain supported for tests and controlled integrations.
+        # Normal desktop use refreshes expired credentials and persists rotated tokens.
+        if access_token:
+            self.access_token = access_token
+        else:
+            try:
+                self.access_token = get_valid_access_token()
+            except TikTokOAuthError as exc:
+                raise TikTokError(str(exc)) from exc
 
     def _json_request(self, path: str, payload: dict | None = None) -> dict[str, Any]:
         data = json.dumps(payload or {}).encode("utf-8")
