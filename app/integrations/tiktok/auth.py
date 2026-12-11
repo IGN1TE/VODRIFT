@@ -253,12 +253,19 @@ class TikTokDesktopOAuth:
         return AUTHORIZE_URL + "?" + urllib.parse.urlencode(params)
 
     def finish(self, client_secret: str, timeout: float = 180,
-               *, opener: Callable = urllib.request.urlopen) -> dict[str, Any]:
+               *, opener: Callable = urllib.request.urlopen,
+               cancel_event: threading.Event | None = None) -> dict[str, Any]:
         if self._server is None:
             raise TikTokOAuthError("Start TikTok authorization before waiting for its callback.")
         try:
-            if not self._event.wait(timeout):
-                raise TikTokOAuthError("TikTok authorization timed out. Please try again.")
+            deadline = time.monotonic() + timeout
+            while not self._event.is_set():
+                if cancel_event is not None and cancel_event.is_set():
+                    raise TikTokOAuthError("TikTok authorization was cancelled.")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TikTokOAuthError("TikTok authorization timed out. Please try again.")
+                self._event.wait(min(0.25, remaining))
             if self._result.get("error"):
                 raise TikTokOAuthError(self._result["error"])
             result = _token_request({
