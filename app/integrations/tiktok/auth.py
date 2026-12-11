@@ -48,8 +48,12 @@ def save_app_credentials(client_key: str, client_secret: str) -> None:
 
 
 def load_app_credentials() -> tuple[str | None, str | None]:
-    return (keyring.get_password(SERVICE, "client_key"),
-            keyring.get_password(SERVICE, "client_secret"))
+    try:
+        return (keyring.get_password(SERVICE, "client_key"),
+                keyring.get_password(SERVICE, "client_secret"))
+    except Exception:
+        # A machine without an OS credential-store backend is simply disconnected.
+        return None, None
 
 
 def save_token_bundle(tokens: dict[str, Any]) -> None:
@@ -79,7 +83,10 @@ def save_token_bundle(tokens: dict[str, Any]) -> None:
 def load_token_bundle() -> dict[str, str | None]:
     names = ("access_token", "refresh_token", "access_expires_at",
              "refresh_expires_at", "open_id", "scope")
-    return {name: keyring.get_password(SERVICE, name) for name in names}
+    try:
+        return {name: keyring.get_password(SERVICE, name) for name in names}
+    except Exception:
+        return {name: None for name in names}
 
 
 def clear_tokens() -> None:
