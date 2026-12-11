@@ -13,6 +13,15 @@ class ClipTests(unittest.TestCase):
         with self.assertRaises(ClipError):
             render_clip(Path("/not/a/real/video.mp4"), Path("/tmp/out.mp4"), 0, 0)
 
+    def test_ffmpeg_timeout_becomes_actionable_clip_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "source.mp4"
+            source.write_bytes(b"source")
+            with patch("app.engine.clipping.ffmpeg_available", return_value=True), \
+                 patch("app.engine.clipping.subprocess.run", side_effect=__import__("subprocess").TimeoutExpired("ffmpeg", 180)):
+                with self.assertRaisesRegex(ClipError, "timed out"):
+                    render_clip(source, Path(temp) / "clip.mp4", 0, 5)
+
     def test_success_requires_nonempty_output_file(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "source.mp4"
