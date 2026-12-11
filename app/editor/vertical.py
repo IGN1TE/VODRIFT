@@ -32,13 +32,13 @@ def render_vertical_clip(source: Path, destination: Path, start_seconds: float,
                          height: int = 1920, captions: list[dict] | None = None,
                          preset: str = "veryfast", crf: int = 21) -> Path:
     source, destination = Path(source), Path(destination)
-    ffmpeg = shutil.which("ffmpeg")
     if not source.is_file():
         raise EditError("The selected source video does not exist.")
-    if not ffmpeg:
-        raise EditError("FFmpeg is required and must be available on PATH.")
     if not math.isfinite(start_seconds) or not math.isfinite(duration_seconds):
         raise EditError("Clip start and duration must be finite numbers.")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise EditError("FFmpeg is required and must be available on PATH.")
     if start_seconds < 0 or duration_seconds <= 0:
         raise EditError("Clip start must be zero or greater and duration must be positive.")
     if width <= 0 or height <= 0 or width % 2 or height % 2:
