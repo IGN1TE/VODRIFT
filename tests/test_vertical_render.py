@@ -4,10 +4,22 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from app.editor.vertical import EditError, render_vertical_clip, render_layered_vertical_clip
+from app.editor.vertical import EditError, render_vertical_clip, render_layered_vertical_clip, write_srt
 
 
 class VerticalRenderTests(unittest.TestCase):
+    def test_srt_writer_skips_non_finite_timestamps(self):
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp) / "captions.srt"
+            write_srt([
+                {"start": float("nan"), "end": 3, "text": "invalid start"},
+                {"start": 1, "end": float("inf"), "text": "invalid end"},
+                {"start": 2, "end": 3, "text": "valid"},
+            ], destination)
+            content = destination.read_text(encoding="utf-8")
+            self.assertIn("valid", content)
+            self.assertNotIn("invalid", content)
+
     def test_non_finite_timing_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "source.mp4"
