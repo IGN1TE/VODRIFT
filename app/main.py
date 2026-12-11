@@ -69,6 +69,31 @@ class HighlightWorker(QThread):
 
 
 
+class ImportWorker(QThread):
+    finished_import = Signal(int, object)
+    failed_import = Signal(str)
+
+    def __init__(self, database_path: Path, paths: list[Path]):
+        super().__init__()
+        self.database_path = Path(database_path)
+        self.paths = [Path(path) for path in paths]
+
+    def run(self):
+        try:
+            database = Database(self.database_path)
+            imported = 0
+            errors = []
+            for path in self.paths:
+                try:
+                    database.add_vod(path.stem, path, probe_duration(path))
+                    imported += 1
+                except (OSError, ValueError) as exc:
+                    errors.append(f"{path.name}: {exc}")
+            self.finished_import.emit(imported, errors)
+        except Exception as exc:
+            self.failed_import.emit(str(exc))
+
+
 class TwitchVodWorker(QThread):
     finished_vods = Signal(object)
     failed_vods = Signal(str)
@@ -157,6 +182,8 @@ class MainWindow(QMainWindow):
         self.highlight_worker: HighlightWorker | None = None
         self.render_worker: RenderWorker | None = None
         self.twitch_vod_worker: TwitchVodWorker | None = None
+        self.import_worker: ImportWorker | None = None
+        self._close_after_import = False
         self._close_after_twitch_fetch = False
         self._close_after_render = False
         self._close_after_jobs = False
@@ -308,8 +335,9 @@ class MainWindow(QMainWindow):
         page,layout=self._page("VOD Library","Local recordings and saved Twitch VOD references in one place.")
         tools=QHBoxLayout()
         self.search=QLineEdit(); self.search.setPlaceholderText("Search titles or file paths…"); self.search.textChanged.connect(self.refresh_library)
-        add=QPushButton("＋ Import videos"); add.setObjectName("primary"); add.clicked.connect(self.import_videos)
-        add_folder=QPushButton("Import folder"); add_folder.clicked.connect(self.import_folder)
+        self.import_button=QPushButton("＋ Import videos"); self.import_button.setObjectName("primary"); self.import_button.clicked.connect(self.import_videos)
+        self.import_folder_button=QPushButton("Import folder"); self.import_folder_button.clicked.connect(self.import_folder)
+        add=self.import_button; add_folder=self.import_folder_button
         history=QPushButton("Processing history"); history.clicked.connect(self.show_processing_history)
         open_btn=QPushButton("Open"); open_btn.clicked.connect(self.open_selected)
         self.clip_action_button=QPushButton("Create clip"); self.clip_action_button.clicked.connect(self.create_clip_from_selection)
@@ -551,17 +579,49 @@ class MainWindow(QMainWindow):
                 self.table.setItem(i,j,cell)
         self.library_status.setText(f"{len(rows)} recording(s) — Twitch entries are references; local files are required for clipping.")
 
+    def _start_import(self, paths: list[Path], label: str):
+        if self.import_worker and self.import_worker.isRunning():
+            QMessageBox.information(self, "Import already running", "Let the current import finish first.")
+            return
+        if not paths:
+            QMessageBox.information(self, "No videos found", "No supported video files were found in that selection.")
+            return
+        self.import_button.setEnabled(False)
+        self.import_folder_button.setEnabled(False)
+        self.statusBar().showMessage(f"Importing {len(paths)} recording(s) in the background…")
+        self.library_status.setText(f"Scanning and probing {len(paths)} recording(s)…")
+        self.import_worker=ImportWorker(self.db.path, paths)
+        self.import_worker.finished_import.connect(self._import_ready)
+        self.import_worker.failed_import.connect(self._import_failed)
+        self.import_worker.start()
+
+    def _import_ready(self, count: int, errors):
+        self.import_button.setEnabled(True)
+        self.import_folder_button.setEnabled(True)
+        self.refresh_library()
+        self.refresh_overview()
+        message=f"Imported or updated {count} local recording(s)."
+        if errors:
+            message+="\n\n"+"\n".join(errors[:8])
+        self.statusBar().showMessage(f"Import complete: {count} recording(s).", 7000)
+        QMessageBox.information(self, "Import complete", message)
+
+    def _import_failed(self, message: str):
+        self.import_button.setEnabled(True)
+        self.import_folder_button.setEnabled(True)
+        self.statusBar().showMessage("Import failed.", 7000)
+        QMessageBox.warning(self, "Import failed", message)
+
     def import_folder(self):
         folder=QFileDialog.getExistingDirectory(self,"Choose recording folder",str(Path.home()/ "Videos"))
         if not folder:return
-        from app.services.importer import import_folder as import_recording_folder
+        from app.services.importer import discover_videos
         try:
-            ids=import_recording_folder(self.db,Path(folder),recursive=True)
-            self.refresh_library(); self.refresh_overview()
-            QMessageBox.information(self,"Folder scan complete",
-                f"Found {len(ids)} supported recording file(s). Existing files were updated rather than duplicated. Originals were left untouched.")
-        except (OSError,ValueError) as exc:
-            QMessageBox.warning(self,"Folder import failed",str(exc))
+            paths=discover_videos(Path(folder),recursive=True)
+        except OSError as exc:
+            QMessageBox.warning(self,"Folder scan failed",str(exc))
+            return
+        self._start_import(paths, "folder")
 
     def show_processing_history(self):
         vod=self._selected_vod()
@@ -576,17 +636,12 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self,"Processing history","\n".join(lines[:30]))
 
     def import_videos(self):
-        paths,_=QFileDialog.getOpenFileNames(self,"Import recordings",str(Path.home()),"Video files ("+" ".join("*"+x for x in sorted(VIDEO_SUFFIXES))+")")
+        paths,_=QFileDialog.getOpenFileNames(
+            self,"Import recordings",str(Path.home()),
+            "Video files ("+" ".join("*"+x for x in sorted(VIDEO_SUFFIXES))+")"
+        )
         if not paths:return
-        count=0; errors=[]
-        for raw in paths:
-            path=Path(raw)
-            try:self.db.add_vod(path.stem,path,probe_duration(path)); count+=1
-            except (OSError,ValueError) as exc:errors.append(f"{path.name}: {exc}")
-        self.refresh_library(); self.refresh_overview()
-        message=f"Imported or updated {count} local recording(s)."
-        if errors:message+="\n\n"+"\n".join(errors[:5])
-        QMessageBox.information(self,"Import complete",message)
+        self._start_import([Path(raw) for raw in paths], "selection")
 
     def _selected_vod(self):
         rows=self.table.selectionModel().selectedRows()
@@ -769,6 +824,10 @@ class MainWindow(QMainWindow):
         self._close_after_render = False
         self.close()
 
+    def _close_when_import_finishes(self):
+        self._close_after_import = False
+        self.close()
+
     def _close_when_twitch_fetch_finishes(self):
         self._close_after_twitch_fetch = False
         self.close()
@@ -780,6 +839,13 @@ class MainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event):
+        if getattr(self, "import_worker", None) and self.import_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Waiting for the recording import to finish before closing.")
+            if not self._close_after_import:
+                self._close_after_import = True
+                self.import_worker.finished.connect(self._close_when_import_finishes)
+            return
         if getattr(self, "twitch_vod_worker", None) and self.twitch_vod_worker.isRunning():
             event.ignore()
             self.statusBar().showMessage("Waiting for the Twitch VOD request to finish before closing.")
