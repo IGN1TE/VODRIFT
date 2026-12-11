@@ -583,7 +583,7 @@ class MainWindow(QMainWindow):
                 self.table.setItem(i,j,cell)
         self.library_status.setText(f"{len(rows)} recording(s) — Twitch entries are references; local files are required for clipping.")
 
-    def _start_import(self, paths: list[Path], label: str, folder: Path | None = None):
+    def _start_import(self, paths: list[Path], folder: Path | None = None):
         if self.import_worker and self.import_worker.isRunning():
             QMessageBox.information(self, "Import already running", "Let the current import finish first.")
             return
@@ -620,7 +620,7 @@ class MainWindow(QMainWindow):
     def import_folder(self):
         folder=QFileDialog.getExistingDirectory(self,"Choose recording folder",str(Path.home()/ "Videos"))
         if not folder:return
-        self._start_import([], "folder", Path(folder))
+        self._start_import([], Path(folder))
 
     def show_processing_history(self):
         vod=self._selected_vod()
@@ -640,7 +640,7 @@ class MainWindow(QMainWindow):
             "Video files ("+" ".join("*"+x for x in sorted(VIDEO_SUFFIXES))+")"
         )
         if not paths:return
-        self._start_import([Path(raw) for raw in paths], "selection")
+        self._start_import([Path(raw) for raw in paths])
 
     def _selected_vod(self):
         rows=self.table.selectionModel().selectedRows()
