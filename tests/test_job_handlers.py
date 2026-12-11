@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 from app.services.job_handlers import daily_clip_pipeline_handler, manual_clip_render_handler
+from app.services.job_worker import JobCancelled
 
 
 class FakeContext:
@@ -135,6 +136,26 @@ class JobHandlerTests(unittest.TestCase):
         }}
         with self.assertRaisesRegex(ValueError, "kind"):
             manual_clip_render_handler(job, FakeContext(), FakeDatabase())
+
+
+
+    def test_manual_clip_render_shutdown_interruption_is_not_marked_failed(self):
+        database = FakeDatabase()
+
+        class StoppingContext(FakeContext):
+            def progress(self, value, message=""):
+                raise JobCancelled("shutdown requested")
+
+        job = {"payload": {
+            "vod_id": 23, "source": "/source.mp4", "destination": "/out.mp4",
+            "start_seconds": 0, "duration_seconds": 10, "kind": "clip",
+        }}
+        with patch("app.services.job_handlers.render_clip") as render:
+            with self.assertRaises(JobCancelled):
+                manual_clip_render_handler(job, StoppingContext(), database)
+        render.assert_not_called()
+        self.assertEqual(len(database.events), 1)
+        self.assertEqual(database.events[0][0][1:3], ("clip_render", "running"))
 
 
 
