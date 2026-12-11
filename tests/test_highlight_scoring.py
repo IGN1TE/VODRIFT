@@ -36,6 +36,13 @@ class HighlightScoringTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rank_highlights([{"start_seconds": 3, "end_seconds": 2, "score": 50}])
 
+    def test_visual_activity_evidence_adds_its_own_explainable_boost(self):
+        candidate = {"start_seconds": 0, "end_seconds": 10, "score": 60}
+        evidence = [Detection(2, 5, "visual_activity", 0.5, "high frame change", "ffmpeg")]
+        ranked = rank_highlights([candidate], evidence)
+        self.assertEqual(ranked[0]["score_breakdown"]["evidence_contributions"]["visual_activity"], 4.0)
+        self.assertTrue(any("visual_activity" in reason for reason in ranked[0]["ranking_reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()
