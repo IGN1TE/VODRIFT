@@ -104,7 +104,6 @@ def manual_clip_render_handler(job: dict, context, database) -> str:
             output = render_vertical_clip(source, destination, start_seconds, duration_seconds)
         else:
             output = render_clip(source, destination, start_seconds, duration_seconds)
-        context.progress(95, "Render finished; checking output…")
         if not output.is_file() or output.stat().st_size == 0:
             raise RuntimeError("The renderer did not produce a usable output file.")
     except Exception as exc:
