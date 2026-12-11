@@ -4,6 +4,9 @@ on:
     branches: [main, phase-2-twitch-clipping]
   pull_request:
     branches: [main]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   unit-tests:
     strategy:
