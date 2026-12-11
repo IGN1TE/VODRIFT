@@ -69,6 +69,22 @@ class HighlightWorker(QThread):
 
 
 
+class TwitchVodWorker(QThread):
+    finished_vods = Signal(object)
+    failed_vods = Signal(str)
+
+    def __init__(self, client_id: str):
+        super().__init__()
+        self.client_id = client_id
+
+    def run(self):
+        try:
+            client = TwitchClient(self.client_id)
+            self.finished_vods.emit(client.get_my_vods(limit=50))
+        except Exception as exc:
+            self.failed_vods.emit(str(exc))
+
+
 class RenderWorker(QThread):
     finished_render = Signal(str, str)
     failed_render = Signal(str, str)
@@ -140,6 +156,7 @@ class MainWindow(QMainWindow):
         self.twitch_vods: list[dict] = []
         self.highlight_worker: HighlightWorker | None = None
         self.render_worker: RenderWorker | None = None
+        self.twitch_vod_worker: TwitchVodWorker | None = None
         self._close_after_render = False
         self.pipeline_worker = None
         self.job_signals = JobSignals(self)
@@ -320,8 +337,8 @@ class MainWindow(QMainWindow):
         actions=QHBoxLayout()
         self.twitch_connect=QPushButton("Connect Twitch"); self.twitch_connect.setObjectName("primary"); self.twitch_connect.clicked.connect(self.connect_twitch)
         self.twitch_disconnect=QPushButton("Disconnect"); self.twitch_disconnect.clicked.connect(self.disconnect_twitch)
-        refresh=QPushButton("Refresh VODs"); refresh.clicked.connect(self.fetch_twitch_vods)
-        actions.addWidget(self.twitch_connect); actions.addWidget(self.twitch_disconnect); actions.addWidget(refresh); actions.addStretch(1)
+        self.twitch_refresh=QPushButton("Refresh VODs"); self.twitch_refresh.clicked.connect(self.fetch_twitch_vods)
+        actions.addWidget(self.twitch_connect); actions.addWidget(self.twitch_disconnect); actions.addWidget(self.twitch_refresh); actions.addStretch(1)
         layout.addWidget(card); layout.addLayout(actions)
         self.twitch_status=QLabel("Not connected"); self.twitch_status.setObjectName("muted"); layout.addWidget(self.twitch_status)
         self.twitch_table=QTableWidget(0,4); self.twitch_table.setHorizontalHeaderLabels(["Title","Created","Duration","Views"])
@@ -748,6 +765,11 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event):
+        if getattr(self, "twitch_vod_worker", None) and self.twitch_vod_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Waiting for the Twitch VOD request to finish before closing.")
+            self.twitch_vod_worker.finished.connect(self.close)
+            return
         if getattr(self, "render_worker", None) and self.render_worker.isRunning():
             event.ignore()
             self.statusBar().showMessage("A render is still running. VODRIFT will close when it finishes.")
@@ -932,21 +954,44 @@ class MainWindow(QMainWindow):
         client_id=self.twitch_client_id.text().strip()
         if not client_id:
             QMessageBox.information(self,"Client ID required","Enter the Twitch Client ID in the box above."); return
-        self.settings["twitch_client_id"]=client_id; save_settings(self.settings)
+        if self.twitch_vod_worker and self.twitch_vod_worker.isRunning():
+            return
+        self.settings["twitch_client_id"]=client_id
+        save_settings(self.settings)
+        self.twitch_refresh.setEnabled(False)
+        self.twitch_status.setText("Contacting Twitch and loading archived VODs…")
+        self.twitch_vod_worker=TwitchVodWorker(client_id)
+        self.twitch_vod_worker.finished_vods.connect(self._twitch_vods_ready)
+        self.twitch_vod_worker.failed_vods.connect(self._twitch_vods_failed)
+        self.twitch_vod_worker.start()
+
+    def _twitch_vods_ready(self, vods):
+        self.twitch_vods=vods
         try:
-            client=TwitchClient(client_id); self.twitch_vods=client.get_my_vods(limit=50)
-            # Discovery is automatic: persist metadata references as soon as Twitch archives are fetched.
-            [self.db.add_twitch_vod(vod) for vod in self.twitch_vods]
-            self.refresh_library(); self.refresh_overview()
+            for vod in self.twitch_vods:
+                self.db.add_twitch_vod(vod)
+            self.refresh_library()
+            self.refresh_overview()
             self.twitch_table.setRowCount(len(self.twitch_vods))
             for i,vod in enumerate(self.twitch_vods):
-                values=[vod.get("title","Untitled"),vod.get("created_at",""),vod.get("duration",""),str(vod.get("view_count",0))]
+                values=[vod.get("title","Untitled"),vod.get("created_at",""),
+                        vod.get("duration",""),str(vod.get("view_count",0))]
                 for j,value in enumerate(values):
                     cell=QTableWidgetItem(str(value))
-                    if j==0:cell.setData(Qt.ItemDataRole.UserRole,vod.get("id"))
+                    if j==0:
+                        cell.setData(Qt.ItemDataRole.UserRole,vod.get("id"))
                     self.twitch_table.setItem(i,j,cell)
             self.twitch_status.setText(f"Loaded {len(self.twitch_vods)} archived Twitch VOD(s).")
-        except TwitchError as exc:QMessageBox.warning(self,"Could not load Twitch VODs",str(exc))
+        except Exception as exc:
+            self.twitch_status.setText("Twitch VODs were fetched, but could not be saved to the library.")
+            QMessageBox.warning(self,"Could not save Twitch VODs",str(exc))
+        finally:
+            self.twitch_refresh.setEnabled(True)
+
+    def _twitch_vods_failed(self, message: str):
+        self.twitch_refresh.setEnabled(True)
+        self.twitch_status.setText("Could not load Twitch VODs.")
+        QMessageBox.warning(self,"Could not load Twitch VODs",message)
 
     def _selected_twitch_items(self):
         indexes={x.row() for x in self.twitch_table.selectionModel().selectedRows()}
