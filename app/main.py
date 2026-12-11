@@ -1,6 +1,6 @@
 """VODRIFT Studio — Twitch VOD library and local clipping foundation."""
 from __future__ import annotations
-import re, sys, webbrowser
+import re, sys, webbrowser, threading
 from datetime import date, time, datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -152,17 +152,24 @@ class TikTokAuthWorker(QThread):
         super().__init__()
         self.client_key = client_key
         self.client_secret = client_secret
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
 
     def run(self):
         flow = TikTokDesktopOAuth(self.client_key, "video.publish")
         try:
             url = flow.start()
             self.authorization_url.emit(url)
-            tokens = flow.finish(self.client_secret, timeout=240)
-            self.connected.emit(tokens)
+            tokens = flow.finish(self.client_secret, timeout=240,
+                                 cancel_event=self.cancel_event)
+            if not self.cancel_event.is_set():
+                self.connected.emit(tokens)
         except Exception as exc:
             flow.close()
-            self.failed.emit(str(exc))
+            if not self.cancel_event.is_set():
+                self.failed.emit(str(exc))
 
 
 class MainWindow(QMainWindow):
@@ -185,6 +192,7 @@ class MainWindow(QMainWindow):
         self.import_worker: ImportWorker | None = None
         self._close_after_import = False
         self._close_after_twitch_fetch = False
+        self._close_after_tiktok_auth = False
         self._close_after_jobs = False
         self.pipeline_worker = None
         self.tiktok_auth_worker: TikTokAuthWorker | None = None
@@ -942,6 +950,10 @@ class MainWindow(QMainWindow):
         self._close_after_twitch_fetch = False
         self.close()
 
+    def _close_when_tiktok_auth_finishes(self):
+        self._close_after_tiktok_auth = False
+        self.close()
+
     def _finish_close_when_jobs_stop(self):
         if not self.job_worker.running:
             self.shutdown_timer.stop()
@@ -962,6 +974,14 @@ class MainWindow(QMainWindow):
             if not self._close_after_twitch_fetch:
                 self._close_after_twitch_fetch = True
                 self.twitch_vod_worker.finished.connect(self._close_when_twitch_fetch_finishes)
+            return
+        if getattr(self, "tiktok_auth_worker", None) and self.tiktok_auth_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Cancelling the pending TikTok authorization before closing…")
+            if not self._close_after_tiktok_auth:
+                self._close_after_tiktok_auth = True
+                self.tiktok_auth_worker.cancel()
+                self.tiktok_auth_worker.finished.connect(self._close_when_tiktok_auth_finishes)
             return
         if getattr(self, "job_worker", None) and self.job_worker.running:
             event.ignore()
