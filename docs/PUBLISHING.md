@@ -12,8 +12,9 @@ Prerequisites:
 1. Register an app in TikTok for Developers.
 2. Add the Content Posting API product and enable Direct Post.
 3. Obtain approval for the `video.publish` scope.
-4. Have the creator authorize the app.
-5. Store the resulting user access token in the OS credential store (the helper functions are provided in `app/integrations/tiktok/client.py`).
+4. Add the Login Kit product and register a desktop redirect URI such as `http://127.0.0.1:*/callback/` (TikTok supports a wildcard loopback port for desktop apps).
+5. In VODRIFT → Publishing, enter the app's Client Key and Client Secret and choose **Connect TikTok**. VODRIFT opens TikTok in the browser and receives the authorization response through a temporary loopback-only callback server.
+6. VODRIFT uses desktop PKCE (hex-encoded SHA-256 challenge), validates the callback state, exchanges the authorization code, and stores the access token, rotating refresh token, and app secret in the operating-system credential store.
 
 TikTok documentation:
 - [Direct Post API reference](https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post)
@@ -22,7 +23,8 @@ TikTok documentation:
 TikTok states that unaudited clients are restricted to private visibility. The app must use the privacy options returned by the creator-info endpoint and honor the creator's choice.
 
 ## Current gaps
-- The TikTok API client and credential-store helpers exist, but an in-app TikTok OAuth authorization/token refresh flow is not implemented.
+- OAuth and refresh-token rotation are implemented but still need a real authorized-account smoke test on Windows.
+- The client refreshes access tokens when needed and persists TikTok's newly rotated refresh token before using it again.
 - The desktop queue can schedule and approve two clips, but it does not yet run an unattended background scheduler.
 - Publishing status must be reconciled by calling the status endpoint; queue entries remain in `publishing` until that status is checked.
 - No live TikTok account has been connected or used for an end-to-end post test.
