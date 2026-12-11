@@ -7,6 +7,7 @@ from typing import Callable
 from app.engine.highlights import analyze_audio, transcribe_optional, HighlightError
 from app.engine.highlight_scoring import rank_highlights
 from app.engine.detector_adapters import DetectorRegistry
+from app.engine.visual_activity import FfmpegVisualActivityAdapter
 from app.engine.adaptive_editing import suggest_adaptive_recipe
 from app.editor.vertical import render_vertical_clip, EditError
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
@@ -28,6 +29,7 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
                             detections: list | None = None,
                             creator_preferences: dict | None = None,
                             detector_registry: DetectorRegistry | None = None,
+                            use_visual_analysis: bool = False,
                             on_progress: Callable[[float, str], None] | None = None) -> list[dict]:
     """Create two best-effort vertical clips and queue them pending human approval.
 
@@ -67,6 +69,15 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
         batch = detector_registry.run(str(source), context={"speech_segments": segments})
         detections = list(detections or []) + list(batch.detections)
         detector_status = {"unavailable": list(batch.unavailable), "errors": dict(batch.errors)}
+    if use_visual_analysis:
+        visual_registry = DetectorRegistry()
+        visual_registry.register(FfmpegVisualActivityAdapter())
+        if on_progress:
+            on_progress(32, "Analyzing low-resolution visual activity")
+        batch = visual_registry.run(str(source))
+        detections = list(detections or []) + list(batch.detections)
+        detector_status["unavailable"].extend(batch.unavailable)
+        detector_status["errors"].update(batch.errors)
     # The existing audio/transcript candidate score remains the baseline. Optional
     # detector evidence and active-creator preferences provide transparent boosts.
     candidate_rows = [
