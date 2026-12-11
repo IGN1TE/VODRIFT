@@ -12,9 +12,9 @@ def ffmpeg_available() -> bool:
 def render_clip(source: Path, destination: Path, start_seconds: float, duration_seconds: float) -> Path:
     source, destination = Path(source), Path(destination)
     if not source.is_file(): raise ClipError("The selected local video file could not be found.")
-    if not ffmpeg_available(): raise ClipError("FFmpeg is not installed or is not available on PATH.")
     if not math.isfinite(start_seconds) or not math.isfinite(duration_seconds):
         raise ClipError("Clip start and duration must be finite numbers.")
+    if not ffmpeg_available(): raise ClipError("FFmpeg is not installed or is not available on PATH.")
     if start_seconds < 0 or duration_seconds <= 0:
         raise ClipError("Clip start must be zero or greater and duration must be positive.")
     destination.parent.mkdir(parents=True, exist_ok=True)
