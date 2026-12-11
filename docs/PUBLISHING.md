@@ -6,7 +6,7 @@ You do **not** need a Twitch or TikTok developer account to use VODRIFT's local 
 The direct TikTok API integration below is an optional advanced feature. The current desktop implementation requires a TikTok developer app and approved `video.publish` access. Until VODRIFT provides a centrally managed, approved publishing integration, ordinary streamers should leave the TikTok developer credential fields and automatic publishing disabled. Do not ask streamers to create developer apps just to use clipping.
 
 ## Approval-first workflow
-New queue entries are always created with `pending_approval`. A user must explicitly approve an entry before it can enter the publishing state. Rejected clips cannot be published. The desktop Publishing page supports choosing two rendered MP4s and assigning them to two daily local-time slots.
+New queue entries are always created with `pending_approval`. A user must explicitly approve an entry before it can enter the publishing state. Rejected clips cannot be published. The desktop Publishing page supports choosing two rendered MP4s and assigning them to two daily local-time slots. Its **Export approved clips for TikTok** action copies approved queue items to a user-selected folder, opens that folder, and leaves source files and approval states unchanged. This is the recommended no-developer-account workflow.
 
 The default slot values are 12:00 and 18:00 UTC. Set an IANA timezone such as `America/St_Johns` and adjust the times to the creator's preferred schedule. Windows timezone data is supplied by the `tzdata` dependency.
 
