@@ -73,20 +73,24 @@ class TikTokClient:
         video = Path(item["video_path"])
         if not video.is_file():
             raise TikTokError("The approved video file is missing.")
-        creator = self.creator_info()
-        allowed = creator.get("privacy_level_options", [])
-        if privacy_level not in allowed:
-            raise TikTokError("Choose a privacy level returned by TikTok for this creator.")
-        maximum = creator.get("max_video_post_duration_sec")
-        if maximum is not None:
-            # Duration validation should be performed by the render/probe stage; TikTok remains authoritative.
-            pass
-        size = video.stat().st_size
-        if size <= 0:
-            raise TikTokError("The video file is empty.")
-        chunk_size = 10 * 1024 * 1024
-        chunks = math.ceil(size / chunk_size)
-        payload = {
+        # Atomically claim the approved row before any network request. This prevents
+        # concurrent scheduler passes (or two app instances) from submitting it twice.
+        queue.mark_publishing(item_id)
+        try:
+            creator = self.creator_info()
+            allowed = creator.get("privacy_level_options", [])
+            if privacy_level not in allowed:
+                raise TikTokError("Choose a privacy level returned by TikTok for this creator.")
+            maximum = creator.get("max_video_post_duration_sec")
+            if maximum is not None:
+                # Duration validation should be performed by the render/probe stage; TikTok remains authoritative.
+                pass
+            size = video.stat().st_size
+            if size <= 0:
+                raise TikTokError("The video file is empty.")
+            chunk_size = 10 * 1024 * 1024
+            chunks = math.ceil(size / chunk_size)
+            payload = {
             "post_info": {
                 "title": item.get("caption", "")[:2200],
                 "privacy_level": privacy_level,
@@ -101,8 +105,6 @@ class TikTokClient:
                 "total_chunk_count": chunks,
             },
         }
-        queue.mark_publishing(item_id)
-        try:
             init = self._json_request("/v2/post/publish/video/init/", payload).get("data", {})
             publish_id, upload_url = init.get("publish_id"), init.get("upload_url")
             if not publish_id or not upload_url:
