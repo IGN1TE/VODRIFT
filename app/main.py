@@ -182,6 +182,7 @@ class MainWindow(QMainWindow):
         self.nav_buttons: list[QPushButton] = []
         self._build_shell()
         self._build_pages()
+        self.refresh_job_table()
         self.folder_watcher_signals = FolderWatcherSignals(self)
         self.folder_watcher_signals.scanned.connect(self._on_watched_folders_scanned)
         self.folder_watcher_signals.error.connect(self._on_watched_folder_error)
