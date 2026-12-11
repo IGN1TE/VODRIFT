@@ -61,7 +61,7 @@ def render_vertical_clip(source: Path, destination: Path, start_seconds: float,
             raise EditError("FFmpeg timed out before the vertical clip finished rendering.") from exc
         except OSError as exc:
             raise EditError(f"Could not start FFmpeg: {exc}") from exc
-        if result.returncode != 0 or not destination.exists() or destination.stat().st_size == 0:
+        if result.returncode != 0 or not destination.is_file() or destination.stat().st_size == 0:
             raise EditError((result.stderr or "FFmpeg could not render the vertical clip.")[-1800:])
         return destination
     finally:
