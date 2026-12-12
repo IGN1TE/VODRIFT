@@ -1,6 +1,7 @@
 """Export approved queue clips for manual upload to social platforms."""
 from __future__ import annotations
 
+import filecmp
 import re
 import shutil
 from pathlib import Path
@@ -32,7 +33,7 @@ def export_approved_clips(queue: PublishingQueue, destination: Path) -> list[Pat
             name += f"_{caption}"
         output = target / (name + suffix)
         if output.exists():
-            if output.stat().st_size == source.stat().st_size:
+            if filecmp.cmp(source, output, shallow=False):
                 exported.append(output)
                 continue
             version = 2
