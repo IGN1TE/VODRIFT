@@ -92,6 +92,10 @@ export default {
     const apiUrl = `https://api.github.com/repos/${env.GITHUB_OWNER || "IGN1TE"}/${env.GITHUB_REPO || "VODRIFT"}/contents/${path}`;
 
     let githubResponse;
+    await env.FEEDBACK_LIMITS.put(rateKey, String(currentCount + 1), {
+      expirationTtl: RATE_WINDOW_SECONDS,
+    });
+
     try {
       githubResponse = await fetch(apiUrl, {
         method: "PUT",
@@ -116,9 +120,6 @@ export default {
       return response({ error: "GitHub could not save the feedback. Please try again later." }, 502);
     }
 
-    await env.FEEDBACK_LIMITS.put(rateKey, String(currentCount + 1), {
-      expirationTtl: RATE_WINDOW_SECONDS,
-    });
     return response({ ok: true, id }, 201);
   },
 };
