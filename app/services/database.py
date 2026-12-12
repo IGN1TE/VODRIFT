@@ -1,11 +1,23 @@
 """SQLite metadata database for local and Twitch VOD records."""
 from __future__ import annotations
+import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from app.config import APP_DIR
 
 DEFAULT_DB = APP_DIR / "vodrift.sqlite3"
+
+
+def parse_twitch_duration(value: str | None) -> int | None:
+    """Convert Twitch's compact duration (for example, 1h2m3s) to seconds."""
+    if not isinstance(value, str) or not value:
+        return None
+    match = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", value)
+    if not match or not any(part is not None for part in match.groups()):
+        return None
+    hours, minutes, seconds = (int(part or 0) for part in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
 
 
 class Database:
@@ -76,17 +88,19 @@ class Database:
     def add_twitch_vod(self, vod: dict) -> int:
         external_id = str(vod["id"])
         pseudo_path = "twitch://" + external_id
+        duration_seconds = parse_twitch_duration(vod.get("duration"))
         with self.connect() as db:
             db.execute("""INSERT INTO vods
                 (title,file_path,duration_seconds,source,external_id,video_url,thumbnail_url,
                  created_at,language,view_count,broadcaster_name)
-                VALUES(?,?,NULL,'twitch',?,?,?,?,?,?,?)
+                VALUES(?,?,?,'twitch',?,?,?,?,?,?,?)
                 ON CONFLICT(external_id) WHERE external_id IS NOT NULL DO UPDATE SET
-                title=excluded.title,video_url=excluded.video_url,
+                title=excluded.title,duration_seconds=COALESCE(excluded.duration_seconds,vods.duration_seconds),
+                video_url=excluded.video_url,
                 thumbnail_url=excluded.thumbnail_url,created_at=excluded.created_at,
                 language=excluded.language,view_count=excluded.view_count,
                 broadcaster_name=excluded.broadcaster_name""",
-                (vod.get("title") or "Twitch VOD", pseudo_path, external_id,
+                (vod.get("title") or "Twitch VOD", pseudo_path, duration_seconds, external_id,
                  vod.get("url"), vod.get("thumbnail_url"), vod.get("created_at"),
                  vod.get("language"), vod.get("view_count"), vod.get("user_name")))
             return int(db.execute("SELECT id FROM vods WHERE external_id=?", (external_id,)).fetchone()["id"])
