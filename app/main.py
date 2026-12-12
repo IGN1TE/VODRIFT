@@ -19,7 +19,7 @@ from app.services.jobs import JobQueue, JobError
 from app.services.job_worker import JobWorker
 from app.services.folder_watcher import FolderWatcher
 from app.services.job_handlers import daily_clip_pipeline_handler, manual_clip_render_handler
-from app.services.media import VIDEO_SUFFIXES, probe_duration
+from app.services.media import VIDEO_SUFFIXES, probe_duration, validate_clip_range
 from app.services.output_paths import unique_output_path
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
@@ -1344,6 +1344,11 @@ class MainWindow(QMainWindow):
         if not ok:return
         duration,ok=QInputDialog.getDouble(self,"Clip duration","Clip length (seconds):",30,1,3600,2)
         if not ok:return
+        try:
+            validate_clip_range(start, duration, probe_duration(source))
+        except ValueError as exc:
+            QMessageBox.information(self, "Invalid clip range", str(exc))
+            return
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
         destination=unique_output_path(folder/f"{safe}_clip_{int(start)}s.mp4")
@@ -1362,6 +1367,11 @@ class MainWindow(QMainWindow):
         if not ok:return
         duration,ok=QInputDialog.getDouble(self,"Vertical clip duration","Clip length (seconds):",30,1,300,2)
         if not ok:return
+        try:
+            validate_clip_range(start, duration, probe_duration(source))
+        except ValueError as exc:
+            QMessageBox.information(self, "Invalid clip range", str(exc))
+            return
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
         destination=unique_output_path(folder/f"{safe}_vertical_{int(start)}s.mp4")
