@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   archive:
-    if: contains(github.event.issue.labels.*.name, 'feedback')
+    if: contains(github.event.issue.body, 'Submitted from VODRIFT desktop app.')
     runs-on: ubuntu-latest
     steps:
       - name: Save feedback issue into repository
