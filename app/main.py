@@ -32,7 +32,7 @@ from app.publishing.runner import submit_due_approved, reconcile_publishing
 from app.editor.vertical import render_vertical_clip, EditError
 from app.pipeline import create_daily_clip_batch, PipelineError
 from app.services.updater import check_for_update, stage_windows_update, launch_staged_update, UpdateError, CURRENT_VERSION
-from app.ui.theme import APP_STYLE
+from app.ui.theme import build_stylesheet, effective_theme_name
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -288,7 +288,11 @@ class MainWindow(QMainWindow):
         self.folder_watcher_signals.error.connect(self._on_watched_folder_error)
         self.folder_watcher: FolderWatcher | None = None
         self._configure_folder_watcher()
-        self.setStyleSheet(APP_STYLE)
+        self._apply_theme(self.settings.get("theme", "System"))
+        try:
+            QApplication.styleHints().colorSchemeChanged.connect(self._on_system_theme_changed)
+        except (AttributeError, TypeError):
+            pass
         self.auth_timer = QTimer(self)
         self.auth_timer.setInterval(500)
         self.auth_timer.timeout.connect(self._poll_twitch_auth)
@@ -306,6 +310,17 @@ class MainWindow(QMainWindow):
         self.show_page(0)
         self.job_worker.start()
         self.job_refresh_timer.start()
+
+    def _apply_theme(self, theme_name: str):
+        app = QApplication.instance()
+        resolved = effective_theme_name(theme_name, app)
+        if app is not None:
+            app.setStyleSheet(build_stylesheet(resolved))
+        self._active_theme = resolved
+
+    def _on_system_theme_changed(self, *_):
+        if self.settings.get("theme", "System") == "System":
+            self._apply_theme("System")
 
     def _build_shell(self):
         root = QWidget(); root.setObjectName("root")
@@ -834,6 +849,10 @@ class MainWindow(QMainWindow):
         choose=QPushButton("Browse…"); choose.clicked.connect(self.choose_output)
         row=QHBoxLayout(); row.addWidget(self.output_edit,1); row.addWidget(choose)
         wrapper=QWidget(); wrapper.setLayout(row)
+        self.theme_combo=QComboBox(); self.theme_combo.addItems(["System","Midnight","Snow","Matrix","Neon"])
+        self.theme_combo.setCurrentText(self.settings.get("theme","System"))
+        self.theme_combo.currentTextChanged.connect(self._apply_theme)
+        form.addRow("Appearance",self.theme_combo)
         form.addRow("Processing profile",self.profile_combo); form.addRow("Clip output folder",wrapper)
         self.watch_folders_checkbox=QCheckBox("Automatically monitor recording folders")
         self.watch_folders_checkbox.setChecked(bool(self.settings.get("watch_folders_enabled",False)))
@@ -1574,6 +1593,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Folder watcher: {message}",10000)
 
     def save_preferences(self):
+        self.settings["theme"]=self.theme_combo.currentText()
+        self._apply_theme(self.settings["theme"])
         self.settings["profile"]=self.profile_combo.currentText()
         self.settings["output_directory"]=self.output_edit.text().strip()
         self.settings["use_speech_ai"]=self.speech_ai_checkbox.isChecked()
