@@ -88,6 +88,34 @@ class JobQueueTests(unittest.TestCase):
             queue = JobQueue(path)
             self.assertEqual(queue.list_jobs()[0]["checkpoint"], None)
 
+    def test_competing_workers_only_claim_a_job_once(self):
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "jobs.sqlite3"
+            queues = [JobQueue(path), JobQueue(path)]
+            job_id = queues[0].enqueue("render")
+            barrier = threading.Barrier(2)
+            results = []
+            errors = []
+
+            def claim(queue):
+                try:
+                    barrier.wait()
+                    results.append(queue.claim_next(("render",)))
+                except Exception as exc:
+                    errors.append(exc)
+
+            workers = [threading.Thread(target=claim, args=(queue,)) for queue in queues]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(timeout=5)
+
+            self.assertFalse(errors)
+            claimed = [item for item in results if item is not None]
+            self.assertEqual(len(claimed), 1)
+            self.assertEqual(claimed[0]["id"], job_id)
+
     def test_invalid_transitions_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             queue = JobQueue(Path(tmp) / "jobs.sqlite3")
