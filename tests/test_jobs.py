@@ -67,7 +67,8 @@ class JobQueueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "legacy.sqlite3"
             import sqlite3
-            with sqlite3.connect(path) as db:
+            db = sqlite3.connect(path)
+            try:
                 db.execute("""CREATE TABLE jobs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     creator_id INTEGER,
@@ -81,6 +82,9 @@ class JobQueueTests(unittest.TestCase):
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )""")
                 db.execute("INSERT INTO jobs(kind) VALUES('legacy')")
+                db.commit()
+            finally:
+                db.close()
             queue = JobQueue(path)
             self.assertEqual(queue.list_jobs()[0]["checkpoint"], None)
 
