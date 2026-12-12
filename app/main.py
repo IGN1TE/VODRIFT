@@ -21,6 +21,8 @@ from app.services.folder_watcher import FolderWatcher
 from app.services.job_handlers import daily_clip_pipeline_handler, manual_clip_render_handler
 from app.services.media import VIDEO_SUFFIXES, probe_duration, validate_clip_range
 from app.services.output_paths import unique_output_path
+from app.services.live_capture import RollingCaptureBuffer
+from app.services.ffmpeg_capture import FFmpegLiveCapture, LiveCaptureError, export_saved_moment
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
 from app.integrations.tiktok.auth import (TikTokDesktopOAuth, TikTokOAuthError, save_app_credentials, load_app_credentials, load_token_bundle, clear_tokens as clear_tiktok_tokens)
@@ -52,6 +54,10 @@ class JobSignals(QObject):
 
 class FolderWatcherSignals(QObject):
     scanned = Signal(object)
+    error = Signal(str)
+
+
+class LiveCaptureSignals(QObject):
     error = Signal(str)
 
 
@@ -204,6 +210,22 @@ class TikTokPublishWorker(QThread):
 
 
 
+class MomentExportWorker(QThread):
+    exported = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, buffer, moment_id: str, output: Path):
+        super().__init__()
+        self.buffer, self.moment_id, self.output = buffer, moment_id, output
+
+    def run(self):
+        try:
+            result = export_saved_moment(self.buffer, self.moment_id, self.output)
+            self.exported.emit(str(result))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class UpdateCheckWorker(QThread):
     """Check the stable release feed without blocking the desktop UI."""
     update_ready = Signal(object)
@@ -263,6 +285,10 @@ class MainWindow(QMainWindow):
         self.tiktok_publish_worker: TikTokPublishWorker | None = None
         self.update_worker: UpdateCheckWorker | None = None
         self.update_stage_worker: UpdateStageWorker | None = None
+        self.live_capture: FFmpegLiveCapture | None = None
+        self.live_capture_buffer: RollingCaptureBuffer | None = None
+        self.saved_live_moment_id: str | None = None
+        self.moment_export_worker: MomentExportWorker | None = None
         self._close_after_publish_worker = False
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
@@ -335,7 +361,8 @@ class MainWindow(QMainWindow):
         side.addWidget(brand); side.addWidget(tagline); side.addSpacing(28)
         nav_items = [("Overview","⌂   Overview"),("VOD Library","▤   VOD Library"),
                      ("Twitch","◉   Twitch"),("Clip Studio","✂   Clip Studio"),
-                     ("Hardware","◈   Hardware"),("Publishing","◷   Publishing"),("Settings","⚙   Settings")]
+                     ("Live Capture","●   Live Capture"),("Hardware","◈   Hardware"),
+                     ("Publishing","◷   Publishing"),("Settings","⚙   Settings")]
         for index, (name, label) in enumerate(nav_items):
             button = QPushButton(label); button.setObjectName("nav"); button.setCheckable(True)
             button.clicked.connect(lambda checked=False, i=index: self.show_page(i))
@@ -350,6 +377,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._library_page())
         self.stack.addWidget(self._twitch_page())
         self.stack.addWidget(self._clips_page())
+        self.stack.addWidget(self._live_capture_page())
         self.stack.addWidget(self._hardware_page())
         self.stack.addWidget(self._publishing_page())
         self.stack.addWidget(self._settings_page())
@@ -360,9 +388,9 @@ class MainWindow(QMainWindow):
         if index==0: self.refresh_overview()
         elif index==1: self.refresh_library()
         elif index==2: self.refresh_twitch_status()
-        elif index==4: self.refresh_hardware()
+        elif index==5: self.refresh_hardware()
         elif index==3: self.refresh_clip_library()
-        elif index==5: self.refresh_publish_queue()
+        elif index==6: self.refresh_publish_queue()
 
     def _page(self,title,subtitle=""):
         page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(36,30,36,30); layout.setSpacing(18)
@@ -508,6 +536,140 @@ class MainWindow(QMainWindow):
         self.clip_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.clip_table,1); self.refresh_clip_library()
         return page
+
+    def _live_capture_page(self):
+        page, layout = self._page(
+            "Live Capture",
+            "Keep a rolling local buffer while you stream. Save the last moments without recording the whole session."
+        )
+        card = panel()
+        form = QFormLayout(card)
+        form.setContentsMargins(20, 18, 20, 18)
+        self.live_capture_signals = LiveCaptureSignals(self)
+        self.live_capture_signals.error.connect(lambda message: self.statusBar().showMessage("Live capture: " + message, 15000))
+        self.capture_source_edit = QLineEdit(self.settings.get("live_capture_source", ""))
+        self.capture_source_edit.setPlaceholderText("rtmp://127.0.0.1:1935/live/stream")
+        form.addRow("Input URL or file", self.capture_source_edit)
+        hint = QLabel(
+            "Connect an FFmpeg-readable source. For OBS, send a local/custom RTMP output to an endpoint "
+            "you control, then paste that stream URL here. A local media file can also be used to test. "
+            "VODRIFT does not start or reconfigure OBS for you."
+        )
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        actions = QHBoxLayout()
+        self.capture_start_button = QPushButton("Start rolling capture")
+        self.capture_start_button.setObjectName("primary")
+        self.capture_start_button.clicked.connect(self.start_live_capture)
+        self.capture_stop_button = QPushButton("Stop capture")
+        self.capture_stop_button.setEnabled(False)
+        self.capture_stop_button.clicked.connect(self.stop_live_capture)
+        self.capture_save_button = QPushButton("Save last 30 seconds")
+        self.capture_save_button.setEnabled(False)
+        self.capture_save_button.clicked.connect(self.save_live_moment)
+        actions.addWidget(self.capture_start_button)
+        actions.addWidget(self.capture_stop_button)
+        actions.addWidget(self.capture_save_button)
+        actions.addStretch(1)
+        form.addRow(actions)
+        self.capture_status = QLabel("Stopped. Local rolling buffer limit: 2 GB / 15 minutes.")
+        self.capture_status.setObjectName("muted")
+        form.addRow("Status", self.capture_status)
+        layout.addWidget(card)
+        export_row = QHBoxLayout()
+        self.capture_export_button = QPushButton("Export saved moment to MP4")
+        self.capture_export_button.setEnabled(False)
+        self.capture_export_button.clicked.connect(self.export_live_moment)
+        export_row.addWidget(self.capture_export_button)
+        export_row.addStretch(1)
+        layout.addLayout(export_row)
+        layout.addStretch(1)
+        return page
+
+    def start_live_capture(self):
+        source = self.capture_source_edit.text().strip()
+        if not source:
+            QMessageBox.information(self, "Capture source required", "Enter an FFmpeg-readable stream URL or local media file.")
+            return
+        if self.live_capture and self.live_capture.running:
+            return
+        try:
+            self.settings["live_capture_source"] = source
+            save_settings(self.settings)
+            self.live_capture_buffer = RollingCaptureBuffer(
+                APP_DIR / "live_capture",
+                max_duration_seconds=900,
+                max_bytes=2 * 1024 * 1024 * 1024,
+            )
+            self.live_capture = FFmpegLiveCapture(
+                self.live_capture_buffer, ["-i", source], segment_seconds=5,
+                on_error=lambda message: self.live_capture_signals.error.emit(message),
+            )
+            self.live_capture.start()
+            self.saved_live_moment_id = None
+            self.capture_start_button.setEnabled(False)
+            self.capture_stop_button.setEnabled(True)
+            self.capture_save_button.setEnabled(True)
+            self.capture_export_button.setEnabled(False)
+            self.capture_status.setText("Capturing. Save a moment at any time; only finalized segments are included.")
+        except (LiveCaptureError, OSError, ValueError) as exc:
+            self.live_capture = None
+            self.capture_status.setText("Capture could not start.")
+            QMessageBox.warning(self, "Live capture failed", str(exc))
+
+    def stop_live_capture(self):
+        if self.live_capture:
+            try:
+                self.live_capture.stop()
+            except LiveCaptureError as exc:
+                QMessageBox.warning(self, "Capture stop issue", str(exc))
+        self.capture_start_button.setEnabled(True)
+        self.capture_stop_button.setEnabled(False)
+        self.capture_save_button.setEnabled(False)
+        self.capture_status.setText("Capture stopped. Saved moments remain available for export.")
+
+    def save_live_moment(self):
+        if not self.live_capture or not self.live_capture.running:
+            QMessageBox.information(self, "Capture is not running", "Start capture before saving a moment.")
+            return
+        try:
+            moment = self.live_capture.save_recent_moment(30, "Live moment")
+            self.saved_live_moment_id = moment.moment_id
+            self.capture_export_button.setEnabled(True)
+            self.capture_status.setText("Saved moment: %.1fs–%.1fs. Export it when ready." % (moment.start_time, moment.end_time))
+        except (LiveCaptureError, ValueError) as exc:
+            QMessageBox.information(self, "Moment not ready yet", str(exc))
+
+    def export_live_moment(self):
+        if not self.live_capture_buffer or not self.saved_live_moment_id:
+            return
+        if self.moment_export_worker and self.moment_export_worker.isRunning():
+            return
+        folder = Path(self.settings.get("output_directory", str(Path.home() / "Videos" / "VODRIFT")))
+        destination = unique_output_path(folder / "live_moment.mp4")
+        self.capture_export_button.setEnabled(False)
+        self.capture_status.setText("Exporting saved moment to MP4…")
+        self.moment_export_worker = MomentExportWorker(self.live_capture_buffer, self.saved_live_moment_id, destination)
+        self.moment_export_worker.exported.connect(self._live_moment_exported)
+        self.moment_export_worker.failed.connect(self._live_moment_export_failed)
+        self.moment_export_worker.finished.connect(lambda: self.capture_export_button.setEnabled(bool(self.saved_live_moment_id)))
+        self.moment_export_worker.start()
+
+    def _live_moment_exported(self, output):
+        path = Path(output)
+        try:
+            self.db.add_vod(path.stem, path, probe_duration(path))
+            self.refresh_library()
+        except (OSError, ValueError):
+            pass
+        self.refresh_clip_library()
+        self.capture_status.setText("Moment exported and added to your VOD Library: " + str(path))
+        QMessageBox.information(self, "Moment exported", "Saved your live moment:\\n" + str(path))
+
+    def _live_moment_export_failed(self, message):
+        self.capture_status.setText("Moment export failed.")
+        QMessageBox.warning(self, "Moment export failed", message)
 
     def _publishing_page(self):
         page,layout=self._page("Publishing","Prepare and approve clips here, then upload the exported MP4s to TikTok. API publishing is optional.")
@@ -1258,6 +1420,13 @@ class MainWindow(QMainWindow):
                 self._close_after_jobs = True
                 self.job_worker.stop(timeout=0)
                 self.shutdown_timer.start()
+            return
+        if getattr(self, "live_capture", None) and self.live_capture.running:
+            self.live_capture.stop(timeout=10.0)
+        if getattr(self, "moment_export_worker", None) and self.moment_export_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Finishing the saved-moment export before closing…")
+            self.moment_export_worker.finished.connect(self.close)
             return
         if getattr(self, "folder_watcher", None):
             self.folder_watcher.stop(timeout=5.0)

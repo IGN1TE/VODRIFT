@@ -22,6 +22,12 @@ This is the most reliable workflow for a streamer who controls their broadcast:
 - The creator controls the source file and can preserve the original quality.
 - The local file remains available even if a platform replay expires or is unavailable.
 
+## Experimental Live Capture page
+
+The desktop app also includes an early **Live Capture** page. It accepts an FFmpeg-readable input URL or local media file, stores completed segments in a rolling buffer capped at 15 minutes / 2 GB, lets the user pin the latest completed 30-second moment, and exports that moment as an MP4 into the VOD Library.
+
+For OBS, this requires a separately configured local/custom RTMP endpoint and an OBS output pointed at that endpoint. VODRIFT does not install an RTMP server, configure OBS, enumerate capture devices, or control OBS recording state. The newest segment is not included until FFmpeg finalizes it. Treat this as an experimental path; use OBS local recording and watched-folder import for dependable full-session capture.
+
 ## Current limitations
 
 - Automatic watched-folder import waits for a recording to stabilize across two scans. The default scan interval is 60 seconds, so import can happen roughly one to two minutes after OBS stops writing.
