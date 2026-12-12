@@ -1,8 +1,19 @@
 name: Windows test build
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "assets/**"
+      - "requirements.txt"
+      - "scripts/build_windows.ps1"
+      - "scripts/build_installer.ps1"
+      - "installer/**"
+      - ".github/workflows/windows-build.yml"
+      - "docs/TWITCH_SETUP.md"
   push:
-    branches: [phase-2-twitch-clipping]
+    branches: [phase-2-twitch-clipping, feature/direct-feedback-gateway]
     paths:
       - "app/**"
       - "assets/**"
