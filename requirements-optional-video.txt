@@ -1,0 +1,2 @@
+# Optional scene-transition analysis. Installs OpenCV as a dependency.
+scenedetect>=0.6.7,<0.8
