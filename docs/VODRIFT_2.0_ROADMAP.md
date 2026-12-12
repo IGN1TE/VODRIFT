@@ -216,3 +216,9 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Daily pipeline shutdown interruptions now record a `cancelled` processing-history outcome instead of a false `failed` outcome. The durable job itself remains recoverable and is requeued by the worker on restart.
 - Added a regression test proving a shutdown cancellation is distinguished from a real pipeline failure.
 - This corrects the per-VOD audit trail; it does not claim mid-FFmpeg cancellation or automatic resume from arbitrary render offsets.
+
+
+### December 12, 2026 — competing worker claim safety
+- SQLite job claiming now acquires an immediate write reservation before selecting the oldest queued job. This prevents concurrent processes from both reading the same queued row and racing to upgrade deferred transactions.
+- Added a two-worker/two-queue-instance regression test proving one queued job is claimed exactly once without lock errors.
+- Cross-process stress behavior remains covered by deterministic local concurrency tests and should still be monitored under real multi-process load.
