@@ -32,7 +32,7 @@ from app.engine.highlights import analyze_audio, HighlightError, save_highlights
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
 from app.publishing.exporter import export_approved_clips
 from app.publishing.runner import submit_due_approved, reconcile_publishing
-from app.editor.vertical import render_vertical_clip, EditError
+from app.editor.vertical import render_vertical_clip, render_layered_vertical_clip, EditError
 from app.pipeline import create_daily_clip_batch, PipelineError
 from app.services.updater import check_for_update, stage_windows_update, launch_staged_update, UpdateError, CURRENT_VERSION
 from app.ui.theme import build_stylesheet, effective_theme_name
@@ -1447,7 +1447,7 @@ class MainWindow(QMainWindow):
                 self.refresh_clip_library()
                 self.statusBar().showMessage(f"Render job #{job.get('id', '?')} completed.", 7000)
                 if not self._close_after_jobs:
-                    if render_kind == "vertical":
+                    if render_kind in {"vertical", "layered_vertical"}:
                         QMessageBox.information(
                             self, "Vertical clip created",
                             f"Saved a new 9:16 MP4. It has not been published.\n\n{output}\n\n"
@@ -1596,17 +1596,20 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "Highlight analysis failed", message)
 
     def _start_clip_render(self, kind: str, source: Path, destination: Path,
-                           start: float, duration: float, vod_id: int):
-        label = "9:16 vertical clip" if kind == "vertical" else "clip"
+                           start: float, duration: float, vod_id: int,
+                           render_options: dict | None = None):
+        label = "9:16 vertical clip" if kind in {"vertical", "layered_vertical"} else "clip"
         try:
-            job_id = self.job_queue.enqueue("manual_clip_render", {
+            payload = {
                 "kind": kind,
                 "vod_id": int(vod_id),
                 "source": str(source),
                 "destination": str(destination),
                 "start_seconds": float(start),
                 "duration_seconds": float(duration),
-            })
+            }
+            payload.update(render_options or {})
+            job_id = self.job_queue.enqueue("manual_clip_render", payload)
         except (JobError, OSError, ValueError) as exc:
             QMessageBox.warning(self, "Could not queue render", str(exc))
             return
@@ -1647,19 +1650,50 @@ class MainWindow(QMainWindow):
         source=Path(vod["file_path"])
         if not source.is_file():
             QMessageBox.warning(self,"File not found","The local recording is no longer at its saved location."); return
+        mode,ok=QInputDialog.getItem(
+            self,"Vertical layout","Choose your short-form layout:",
+            ["Center-cropped gameplay","Gameplay + facecam overlay"],0,False)
+        if not ok:return
+        render_options={}
+        kind="vertical"
+        if mode=="Gameplay + facecam overlay":
+            facecam,_=QFileDialog.getOpenFileName(
+                self,"Choose separate facecam recording",str(source.parent),
+                "Video files ("+" ".join("*"+x for x in sorted(VIDEO_SUFFIXES))+")")
+            if not facecam:return
+            facecam_path=Path(facecam)
+            if not facecam_path.is_file():
+                QMessageBox.warning(self,"Facecam file not found","Choose an existing facecam recording."); return
+            layout,ok=QInputDialog.getItem(
+                self,"Facecam layout","Choose the facecam placement:",
+                ["Floating overlay","Split screen"],0,False)
+            if not ok:return
+            background,ok=QInputDialog.getItem(
+                self,"Background style","Choose the vertical background:",
+                ["Blurred gameplay","Solid black","Zoomed gameplay"],0,False)
+            if not ok:return
+            kind="layered_vertical"
+            render_options={
+                "facecam":str(facecam_path),
+                "layout":"floating" if layout=="Floating overlay" else "split",
+                "background":{"Blurred gameplay":"blur","Solid black":"solid","Zoomed gameplay":"zoom"}[background],
+            }
         start,ok=QInputDialog.getDouble(self,"Vertical clip start","Start time (seconds):",0,0,864000,2)
         if not ok:return
         duration,ok=QInputDialog.getDouble(self,"Vertical clip duration","Clip length (seconds):",30,1,300,2)
         if not ok:return
         try:
             validate_clip_range(start, duration, probe_duration(source))
+            if kind=="layered_vertical":
+                validate_clip_range(start, duration, probe_duration(Path(render_options["facecam"])))
         except ValueError as exc:
             QMessageBox.information(self, "Invalid clip range", str(exc))
             return
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
-        destination=unique_output_path(folder/f"{safe}_vertical_{int(start)}s.mp4")
-        self._start_clip_render("vertical", source, destination, start, duration, vod["id"])
+        suffix="facecam" if kind=="layered_vertical" else "vertical"
+        destination=unique_output_path(folder/f"{safe}_{suffix}_{int(start)}s.mp4")
+        self._start_clip_render(kind, source, destination, start, duration, vod["id"], render_options)
 
     def refresh_clip_library(self):
         if not hasattr(self,"clip_table"):return

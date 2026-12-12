@@ -21,3 +21,8 @@ The editor module accepts timestamped transcript segments and writes an SRT file
 - Center crop only; no facecam detection or smart subject tracking yet.
 - No timeline editor, effect presets or automatic zooms yet.
 - Optional speech-to-text can provide transcript segments, but caption generation is not yet fully wired into the desktop workflow.
+
+
+## Gameplay + facecam layouts
+
+From VOD Library, select a local gameplay recording and choose **Create vertical TikTok clip**. Pick **Gameplay + facecam overlay** to combine a separate facecam recording with the gameplay source. VODRIFT offers a floating facecam overlay or a top/bottom split-screen layout, plus blurred, solid-black or zoomed gameplay backgrounds. The facecam recording must cover the requested clip time range; both files are kept unchanged and the result is rendered as a new MP4.
