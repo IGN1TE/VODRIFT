@@ -22,6 +22,12 @@ This is the most reliable workflow for a streamer who controls their broadcast:
 - The creator controls the source file and can preserve the original quality.
 - The local file remains available even if a platform replay expires or is unavailable.
 
+## OBS controls and replay buffer
+
+The Live Capture page can connect to OBS Studio through its built-in WebSocket server (OBS WebSocket v5). In OBS, open **Tools → WebSocket Server Settings**, enable the server, keep it bound to localhost, set a password, and use the displayed port (normally 4455). Enter the same host, port and password in VODRIFT; the password is kept only in memory for the current app session.
+
+VODRIFT can query OBS/recording status, start or stop recording, and request **Save Replay Buffer**. To use replay-buffer saves, enable the replay buffer in OBS Output settings and choose a recording path. Add that output folder to VODRIFT Settings → Watched folders so saved clips are imported after OBS finishes writing them. VODRIFT does not read or store the OBS password. Do not expose the WebSocket server to the public internet or an untrusted network.
+
 ## Experimental Live Capture page
 
 The desktop app also includes an early **Live Capture** page. It accepts an FFmpeg-readable input URL or local media file, stores completed segments in a rolling buffer capped at 15 minutes / 2 GB, lets the user pin the latest completed 30-second moment, and exports that moment as an MP4 into the VOD Library.

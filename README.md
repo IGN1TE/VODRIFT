@@ -4,7 +4,7 @@
 
 VODRIFT is a Windows-first creator studio for turning long gaming streams into short-form videos. It prioritizes local processing, hardware-aware workloads and official platform integrations.
 
-> Status: the desktop app includes Twitch VOD discovery, local media import, audio-based candidate detection, basic trimming, vertical 9:16 rendering, and an approval-first two-post queue. Local clipping and export work without Twitch or TikTok developer accounts. TikTok API publishing is an optional advanced integration and still requires developer-app approval; the normal workflow is to upload exported MP4s manually. The end-to-end pipeline is not yet production-ready. Live Capture is an early integration and requires a separately configured FFmpeg-readable source; the recommended reliable streamer workflow remains OBS local recording plus watched-folder import.
+> Status: the desktop app includes Twitch VOD discovery, local media import, audio-based candidate detection, basic trimming, vertical 9:16 rendering, and an approval-first two-post queue. Local clipping and export work without Twitch or TikTok developer accounts. TikTok API publishing is an optional advanced integration and still requires developer-app approval; the normal workflow is to upload exported MP4s manually. The end-to-end pipeline is not yet production-ready. OBS replay-buffer controls require OBS WebSocket to be enabled and configured locally. The recommended reliable full-session workflow remains OBS local recording plus watched-folder import.
 
 ## Current features
 - PySide6 dashboard with Overview, VOD Library, Twitch, Clip Studio, Live Capture, Hardware, Publishing and Settings pages.
@@ -14,7 +14,8 @@ VODRIFT is a Windows-first creator studio for turning long gaming streams into s
 - Twitch PKCE OAuth connection and background archived-VOD discovery through the official Helix API, keeping the UI responsive.
 - Add Twitch VOD references to the library and open their Twitch watch page.
 - Basic FFmpeg trim workflow and 9:16 vertical H.264/AAC rendering on background threads, keeping the desktop UI responsive.
-- Experimental Live Capture page using an explicitly configured FFmpeg-readable stream/file input, bounded to 15 minutes / 2 GB, with save-last-30-seconds and MP4 export. OBS must be configured separately to publish to a local/custom RTMP endpoint; direct OBS control and device enumeration are not included.
+- OBS WebSocket controls for connection/status, starting/stopping recordings and saving OBS replay-buffer clips; passwords are entered per session and are not saved by VODRIFT.
+- Experimental Live Capture page using an explicitly configured FFmpeg-readable stream/file input, bounded to 15 minutes / 2 GB, with save-last-30-seconds and MP4 export. This is separate from OBS control and still requires an FFmpeg-readable input.
 - Optional SRT caption burn-in for vertical renders.
 - Audio-activity highlight candidates with timestamped heuristic scores.
 - Optional faster-whisper speech recognition and phrase-cue scoring with runtime-aware CUDA/CPU selection; not installed by default.
