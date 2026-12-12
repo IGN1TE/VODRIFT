@@ -194,3 +194,11 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - The daily pipeline accepts `use_visual_analysis=true` in its job payload. The feature adds no Python package or model download; FFmpeg is already a VODRIFT requirement. When opted in, analysis runs locally and adapter failures remain visible in detector status.
 - Added deterministic tests for activity detection, missing FFmpeg, configuration validation and score explanation.
 - Remaining work: expose a creator-facing toggle in the desktop UI, validate against representative real VODs, and consider dedicated semantic gameplay models only after measured validation.
+
+
+### December 12, 2026 — optional AI runtime and scene-transition signal
+- Added hardware-aware faster-whisper runtime selection using CTranslate2 capability discovery: CUDA FP16, CUDA INT8/FP16, then CPU INT8/FP32 fallback. Added unit coverage for capability selection and model construction.
+- Added an optional PySceneDetect adaptive scene-cut adapter. Each cut becomes timestamped, provenance-bearing evidence around the transition; cuts are explicitly not treated as gameplay highlights.
+- Added a Settings toggle, job-payload wiring, optional dependency file and documentation for scene intelligence.
+- Both integrations remain optional and local. PySceneDetect is not installed by default; when unavailable the detector registry reports it rather than failing the clip batch.
+- CI is queued/running on the updated branch; no green result is claimed until the exact head completes. GPU acceleration and scene-detection quality still require real Windows hardware/VOD validation.
