@@ -138,6 +138,46 @@ class JobHandlerTests(unittest.TestCase):
             self.assertEqual(database.events[0][0][1:3], ("clip_render", "running"))
             self.assertEqual(database.events[-1][0][1:3], ("clip_render", "completed"))
 
+    def test_manual_clip_render_removes_partial_output_on_failure(self):
+        database = FakeDatabase()
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "partial.mp4"
+            output.write_bytes(b"partial")
+            job = {"payload": {
+                "vod_id": 25, "source": "/source.mp4", "destination": str(output),
+                "start_seconds": 0, "duration_seconds": 10, "kind": "clip",
+            }}
+            with patch("app.services.job_handlers.render_clip", side_effect=RuntimeError("encoder failed")):
+                with self.assertRaisesRegex(RuntimeError, "encoder failed"):
+                    manual_clip_render_handler(job, FakeContext(), database)
+            self.assertFalse(output.exists())
+
+    def test_manual_clip_render_discards_output_if_shutdown_arrives_during_ffmpeg(self):
+        database = FakeDatabase()
+        context = FakeContext()
+
+        def render_then_stop(source, destination, start, duration):
+            Path(destination).write_bytes(b"rendered")
+            context.cancelled = True
+            return Path(destination)
+
+        def check_cancelled():
+            if getattr(context, "cancelled", False):
+                raise JobCancelled("shutdown requested")
+
+        context.check_cancelled = check_cancelled
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "interrupted.mp4"
+            job = {"payload": {
+                "vod_id": 26, "source": "/source.mp4", "destination": str(output),
+                "start_seconds": 0, "duration_seconds": 10, "kind": "clip",
+            }}
+            with patch("app.services.job_handlers.render_clip", side_effect=render_then_stop):
+                with self.assertRaises(JobCancelled):
+                    manual_clip_render_handler(job, context, database)
+            self.assertFalse(output.exists())
+            self.assertEqual(database.events[-1][0][2], "running")
+
     def test_manual_clip_render_handler_records_failure(self):
         database = FakeDatabase()
         job = {"payload": {
