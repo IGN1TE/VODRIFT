@@ -57,6 +57,10 @@ class FolderWatcherSignals(QObject):
     error = Signal(str)
 
 
+class LiveCaptureSignals(QObject):
+    error = Signal(str)
+
+
 class HighlightWorker(QThread):
     finished_analysis = Signal(object)
     failed_analysis = Signal(str)
@@ -284,7 +288,7 @@ class MainWindow(QMainWindow):
         self.live_capture: FFmpegLiveCapture | None = None
         self.live_capture_buffer: RollingCaptureBuffer | None = None
         self.saved_live_moment_id: str | None = None
-        self.moment_export_worker: MomentExportWorker | None = None\n        self.live_capture: FFmpegLiveCapture | None = None\n        self.live_capture_buffer: RollingCaptureBuffer | None = None\n        self.saved_live_moment_id: str | None = None\n        self.moment_export_worker: MomentExportWorker | None = None
+        self.moment_export_worker: MomentExportWorker | None = None
         self._close_after_publish_worker = False
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
@@ -541,7 +545,9 @@ class MainWindow(QMainWindow):
         card = panel()
         form = QFormLayout(card)
         form.setContentsMargins(20, 18, 20, 18)
-        self.live_capture_signals = LiveCaptureSignals(self)\n        self.live_capture_signals.error.connect(lambda message: self.statusBar().showMessage("Live capture: " + message, 15000))\n        self.capture_source_edit = QLineEdit(self.settings.get("live_capture_source", ""))
+        self.live_capture_signals = LiveCaptureSignals(self)
+        self.live_capture_signals.error.connect(lambda message: self.statusBar().showMessage("Live capture: " + message, 15000))
+        self.capture_source_edit = QLineEdit(self.settings.get("live_capture_source", ""))
         self.capture_source_edit.setPlaceholderText("rtmp://127.0.0.1:1935/live/stream")
         form.addRow("Input URL or file", self.capture_source_edit)
         hint = QLabel(
