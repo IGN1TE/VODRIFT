@@ -125,8 +125,12 @@ class Database:
 
     def list_vods(self, search: str = "") -> list[dict]:
         with self.connect() as db:
-            rows = db.execute("SELECT * FROM vods WHERE title LIKE ? OR file_path LIKE ? ORDER BY imported_at DESC,id DESC",
-                              (f"%{search}%", f"%{search}%")).fetchall()
+            term = f"%{search}%"
+            rows = db.execute("""SELECT * FROM vods
+                WHERE title LIKE ? OR file_path LIKE ? OR broadcaster_name LIKE ?
+                   OR external_id LIKE ? OR language LIKE ?
+                ORDER BY imported_at DESC,id DESC""",
+                (term, term, term, term, term)).fetchall()
             return [dict(row) for row in rows]
 
     def get_vod(self, item_id: int) -> dict | None:
