@@ -1,7 +1,8 @@
 """VODRIFT Studio — Twitch VOD library and local clipping foundation."""
 from __future__ import annotations
 import re, sys, webbrowser, threading, json
-from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 from datetime import date, time, datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -289,6 +290,40 @@ class UpdateStageWorker(QThread):
             self.failed.emit(str(exc))
         except Exception as exc:
             self.failed.emit(f"Unexpected update-install error: {exc}")
+
+
+
+class FeedbackSubmitWorker(QThread):
+    """Submit feedback to the configured VODRIFT feedback gateway."""
+    submitted = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, endpoint: str, payload: dict, parent=None):
+        super().__init__(parent)
+        self.endpoint = endpoint
+        self.payload = payload
+
+    def run(self):
+        try:
+            request = Request(
+                self.endpoint,
+                data=json.dumps(self.payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            with urlopen(request, timeout=15) as response:
+                result = json.loads(response.read(8192).decode("utf-8"))
+                self.submitted.emit(str(result.get("id", "")))
+        except HTTPError as exc:
+            try:
+                detail = json.loads(exc.read(4096).decode("utf-8")).get("error", "")
+            except Exception:
+                detail = ""
+            self.failed.emit(detail or f"Feedback service returned HTTP {exc.code}.")
+        except (URLError, TimeoutError) as exc:
+            self.failed.emit(f"Could not reach the feedback service: {exc}")
+        except Exception as exc:
+            self.failed.emit(f"Feedback could not be sent: {exc}")
 
 
 class MainWindow(QMainWindow):
@@ -1134,6 +1169,9 @@ class MainWindow(QMainWindow):
         self.theme_combo.currentTextChanged.connect(self._apply_theme)
         form.addRow("Appearance",self.theme_combo)
         form.addRow("Processing profile",self.profile_combo); form.addRow("Clip output folder",wrapper)
+        self.feedback_endpoint_edit=QLineEdit(self.settings.get("feedback_endpoint",""))
+        self.feedback_endpoint_edit.setPlaceholderText("https://your-worker.your-subdomain.workers.dev")
+        form.addRow("Feedback service URL",self.feedback_endpoint_edit)
         self.watch_folders_checkbox=QCheckBox("Automatically monitor recording folders")
         self.watch_folders_checkbox.setChecked(bool(self.settings.get("watch_folders_enabled",False)))
         self.watch_folders_edit=QLineEdit("; ".join(self.settings.get("watched_folders",[])))
@@ -1928,6 +1966,7 @@ class MainWindow(QMainWindow):
         self._apply_theme(self.settings["theme"])
         self.settings["profile"]=self.profile_combo.currentText()
         self.settings["output_directory"]=self.output_edit.text().strip()
+        self.settings["feedback_endpoint"]=self.feedback_endpoint_edit.text().strip()
         self.settings["use_speech_ai"]=self.speech_ai_checkbox.isChecked()
         self.settings["use_visual_analysis"]=self.visual_ai_checkbox.isChecked()
         self.settings["use_scene_detection"]=self.scene_ai_checkbox.isChecked()
@@ -1939,10 +1978,11 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self,"Settings saved","Your VODRIFT settings have been saved.")
 
 
+
     def _feedback_page(self):
         page, layout = self._page(
             "Send feedback",
-            "Tell us what broke, what feels clunky, or what you would love VODRIFT to do next."
+            "Found a bug or have an idea? Send it straight to the VODRIFT team."
         )
         card = panel()
         form = QFormLayout(card)
@@ -1950,33 +1990,29 @@ class MainWindow(QMainWindow):
         self.feedback_type = QComboBox()
         self.feedback_type.addItems(["Problem / bug report", "Improvement idea", "General feedback"])
         self.feedback_title = QLineEdit()
-        self.feedback_title.setPlaceholderText("A short summary")
+        self.feedback_title.setPlaceholderText("Give it a short title")
         self.feedback_problem = QPlainTextEdit()
-        self.feedback_problem.setPlaceholderText("What happened? Include steps to reproduce a problem, if relevant.")
-        self.feedback_problem.setMinimumHeight(120)
+        self.feedback_problem.setPlaceholderText("Tell us what happened or describe your idea...")
+        self.feedback_problem.setMinimumHeight(150)
         self.feedback_idea = QPlainTextEdit()
-        self.feedback_idea.setPlaceholderText("What would you change or like to see added? (Optional)")
-        self.feedback_idea.setMinimumHeight(100)
+        self.feedback_idea.setPlaceholderText("Anything else you'd like us to improve? (Optional)")
+        self.feedback_idea.setMinimumHeight(90)
         form.addRow("Feedback type", self.feedback_type)
         form.addRow("Summary", self.feedback_title)
-        form.addRow("Problem / details", self.feedback_problem)
-        form.addRow("Suggested improvement", self.feedback_idea)
+        form.addRow("Details", self.feedback_problem)
+        form.addRow("Extra suggestions", self.feedback_idea)
         layout.addWidget(card)
         privacy = QLabel(
-            "Submissions are created as public GitHub issues and then automatically archived "
-            "in the VODRIFT repository's feedback folder. Do not include passwords, access tokens, "
-            "private links or other sensitive information. A GitHub account is required to confirm submission."
+            "Your feedback is sent securely and stored in the public VODRIFT GitHub repository. "
+            "Please don't include passwords, access tokens, private links or personal information."
         )
         privacy.setObjectName("muted")
         privacy.setWordWrap(True)
         layout.addWidget(privacy)
-        actions = QHBoxLayout()
-        send = QPushButton("Send feedback")
-        send.setObjectName("primary")
-        send.clicked.connect(self.send_feedback)
-        actions.addWidget(send)
-        actions.addStretch(1)
-        layout.addLayout(actions)
+        self.feedback_send_button = QPushButton("Send feedback")
+        self.feedback_send_button.setObjectName("primary")
+        self.feedback_send_button.clicked.connect(self.send_feedback)
+        layout.addWidget(self.feedback_send_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.feedback_status = QLabel("")
         self.feedback_status.setObjectName("muted")
         self.feedback_status.setWordWrap(True)
@@ -1985,48 +2021,52 @@ class MainWindow(QMainWindow):
         return page
 
     def send_feedback(self):
+        endpoint = str(self.settings.get("feedback_endpoint", "")).strip()
+        if not endpoint.startswith("https://"):
+            QMessageBox.information(
+                self, "Feedback service not configured",
+                "The VODRIFT feedback service needs to be configured before feedback can be sent."
+            )
+            return
         summary = self.feedback_title.text().strip()
         details = self.feedback_problem.toPlainText().strip()
         improvement = self.feedback_idea.toPlainText().strip()
         if not summary:
-            QMessageBox.information(self, "Summary required", "Add a short summary before sending feedback.")
+            QMessageBox.information(self, "Summary required", "Add a short summary before sending.")
             self.feedback_title.setFocus()
             return
         if not details and not improvement:
-            QMessageBox.information(
-                self, "Feedback required",
-                "Describe the problem or add an improvement idea before sending."
-            )
+            QMessageBox.information(self, "Feedback required", "Please describe a problem or suggest an improvement.")
             return
-        kind = self.feedback_type.currentText()
-        body = (
-            f"### Feedback type\n{kind}\n\n"
-            f"### Problem / details\n{details or 'Not provided'}\n\n"
-            f"### Suggested improvement\n{improvement or 'Not provided'}\n\n"
-            "---\nSubmitted from VODRIFT desktop app."
-        )
-        answer = QMessageBox.warning(
-            self, "Public feedback submission",
-            "Your feedback will be submitted as a public GitHub issue and archived in the VODRIFT "
-            "feedback folder. Do not include passwords, tokens, private links or personal information. "
-            "You will need to sign in to GitHub and confirm the issue in your browser. Continue?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Yes,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        query = urlencode({
-            "template": "feedback.md",
-            "title": f"[Feedback] {summary}",
-            "body": body,
-        })
-        url = "https://github.com/IGN1TE/VODRIFT/issues/new?" + query
-        if QDesktopServices.openUrl(QUrl(url)):
-            self.feedback_status.setText(
-                "Feedback draft opened in your browser. Sign in to GitHub and select Submit new issue to finish."
-            )
-        else:
-            QMessageBox.warning(self, "Could not open browser", "Open this URL manually: " + url)
+        payload = {
+            "type": self.feedback_type.currentText(),
+            "summary": summary[:120],
+            "details": details[:5000],
+            "improvement": improvement[:3000],
+            "app_version": CURRENT_VERSION,
+        }
+        self.feedback_send_button.setEnabled(False)
+        self.feedback_send_button.setText("Sending…")
+        self.feedback_status.setText("Sending your feedback securely…")
+        self.feedback_worker = FeedbackSubmitWorker(endpoint, payload, self)
+        self.feedback_worker.submitted.connect(self._feedback_submitted)
+        self.feedback_worker.failed.connect(self._feedback_failed)
+        self.feedback_worker.finished.connect(self._feedback_worker_finished)
+        self.feedback_worker.start()
+
+    def _feedback_submitted(self, feedback_id):
+        self.feedback_status.setText("Thanks! Your feedback was sent successfully. 💚")
+        self.feedback_title.clear()
+        self.feedback_problem.clear()
+        self.feedback_idea.clear()
+
+    def _feedback_failed(self, message):
+        self.feedback_status.setText("Couldn't send feedback: " + message)
+
+    def _feedback_worker_finished(self):
+        self.feedback_send_button.setEnabled(True)
+        self.feedback_send_button.setText("Send feedback")
+
 
 def main():
     app=QApplication(sys.argv); app.setApplicationName("VODRIFT Studio")
