@@ -62,9 +62,15 @@ def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: 
             use_scene_detection=bool(payload.get("use_scene_detection", False)),
             on_progress=lambda value, message: context.progress(value, message),
         )
+    except JobCancelled as exc:
+        # Shutdown interruptions are recoverable; do not misreport them as failures.
+        try:
+            database.record_processing(vod_id, "daily_clip_pipeline", "cancelled", str(exc))
+        except Exception:
+            pass
+        raise
     except Exception as exc:
-        # Schedule parsing and cancellation can fail before rendering starts too.
-        # Keep the per-VOD history truthful for every failure after vod_id is known.
+        # Keep the per-VOD history truthful for every actual failure after vod_id is known.
         try:
             database.record_processing(vod_id, "daily_clip_pipeline", "failed", str(exc))
         except Exception:
