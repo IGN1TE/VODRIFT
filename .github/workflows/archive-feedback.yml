@@ -35,7 +35,7 @@ jobs:
               '',
               issue.body || '_No description provided._',
               ''
-            ].join('\\n');
+            ].join('\n');
             const path = `feedback/issue-${issue.number}.md`;
             await github.rest.repos.createOrUpdateFileContents({
               owner: context.repo.owner,
