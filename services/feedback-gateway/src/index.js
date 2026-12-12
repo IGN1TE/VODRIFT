@@ -51,6 +51,9 @@ export default {
         return response({ error: "Feedback is too large." }, 413);
       }
       input = JSON.parse(raw);
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        return response({ error: "Invalid feedback request." }, 400);
+      }
     } catch {
       return response({ error: "Invalid feedback request." }, 400);
     }
