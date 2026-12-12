@@ -50,7 +50,7 @@ The normal workflow is to export approved MP4 clips and upload them manually in 
 See [Publishing setup](docs/PUBLISHING.md).
 
 ## Feedback
-Use the **Feedback** page in VODRIFT to report a problem or suggest an improvement. The app opens a prefilled public GitHub feedback issue for final confirmation; GitHub Actions then archives the submission under `feedback/`. A GitHub account is required to submit. Feedback issues and archived files are public, so never include passwords, tokens, private links or personal information.
+Use the **Feedback** page in VODRIFT to report a problem or suggest an improvement. The app sends the form directly to the VODRIFT feedback gateway; users do not need a GitHub account or browser. Submissions are archived under `feedback/`. Feedback is public, so never include passwords, tokens, private links or personal information. See [Feedback gateway setup](docs/FEEDBACK_GATEWAY.md) for the one-time maintainer deployment.
 
 ## Tests
 Run `python -m unittest discover -s tests -v`.
