@@ -116,7 +116,7 @@ class TwitchVodWorker(QThread):
     def run(self):
         try:
             client = TwitchClient(self.client_id)
-            self.finished_vods.emit(client.get_my_vods(limit=50))
+            self.finished_vods.emit(client.get_my_vods(limit=100))
         except Exception as exc:
             self.failed_vods.emit(str(exc))
 
@@ -1388,7 +1388,7 @@ class MainWindow(QMainWindow):
                     if j==0:
                         cell.setData(Qt.ItemDataRole.UserRole,vod.get("id"))
                     self.twitch_table.setItem(i,j,cell)
-            self.twitch_status.setText(f"Loaded {len(self.twitch_vods)} archived Twitch VOD(s).")
+            self.twitch_status.setText(f"Loaded {len(self.twitch_vods)} archived Twitch VOD(s) (up to the latest 100).")
         except Exception as exc:
             self.twitch_status.setText("Twitch VODs were fetched, but could not be saved to the library.")
             QMessageBox.warning(self,"Could not save Twitch VODs",str(exc))
