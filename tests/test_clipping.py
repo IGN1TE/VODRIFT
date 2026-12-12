@@ -49,8 +49,10 @@ class ClipTests(unittest.TestCase):
             source.write_bytes(b"source")
 
             def fake_ffmpeg(command, **kwargs):
+                if "-encoders" in command:
+                    return Mock(returncode=0, stdout="libx264", stderr="")
                 Path(command[-1]).write_bytes(b"rendered video")
-                return Mock(returncode=0, stderr="")
+                return Mock(returncode=0, stdout="", stderr="")
 
             with patch("app.engine.clipping.ffmpeg_available", return_value=True), \
                  patch("app.engine.clipping.subprocess.run", side_effect=fake_ffmpeg):
