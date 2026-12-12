@@ -106,7 +106,8 @@ def stage_windows_update(info: UpdateInfo, install_directory: Path | None = None
         with urllib.request.urlopen(request, timeout=90) as response, archive.open("wb") as output:
             while chunk := response.read(1024 * 1024):
                 output.write(chunk)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        with archive.open("rb") as downloaded:
+            digest = hashlib.file_digest(downloaded, "sha256").hexdigest()
         if digest != info.sha256:
             raise UpdateError("The downloaded update failed SHA-256 verification.")
 
