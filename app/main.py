@@ -783,7 +783,7 @@ class MainWindow(QMainWindow):
             pass
         self.refresh_clip_library()
         self.capture_status.setText("Moment exported and added to your VOD Library: " + str(path))
-        QMessageBox.information(self, "Moment exported", "Saved your live moment:\\n" + str(path))
+        QMessageBox.information(self, "Moment exported", "Saved your live moment:\n" + str(path))
 
     def _live_moment_export_failed(self, message):
         self.capture_status.setText("Moment export failed.")
@@ -1089,7 +1089,7 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(destination).resolve())))
             QMessageBox.information(
                 self, "Clips ready for TikTok",
-                f"Exported {len(exported)} approved clip(s) to:\\n{destination}\\n\\n"
+                f"Exported {len(exported)} approved clip(s) to:\n{destination}\n\n"
                 "The original videos are unchanged. Open TikTok and upload these MP4 files manually.")
         except (QueueError, OSError) as exc:
             QMessageBox.warning(self, "Could not export clips", str(exc))
@@ -1590,7 +1590,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Analysis complete", "No clear audio activity spikes were found. Try a recording with game/chat audio.")
             return
         lines = [f"{item.start_seconds:.0f}s–{item.end_seconds:.0f}s  |  Score {item.score:.0f}/100  |  {item.reason}" for item in results]
-        QMessageBox.information(self, "Potential highlights", "These are audio-based candidates, not confirmed exciting moments:\\n\\n" + "\\n".join(lines) + f"\\n\\nReport saved to:\\n{report}")
+        QMessageBox.information(self, "Potential highlights", "These are audio-based candidates, not confirmed exciting moments:\n\n" + "\n".join(lines) + f"\n\nReport saved to:\n{report}")
 
     def _highlights_failed(self, message: str, vod_id=None):
         if vod_id is not None:
@@ -2000,10 +2000,10 @@ class MainWindow(QMainWindow):
             return
         kind = self.feedback_type.currentText()
         body = (
-            f"### Feedback type\\n{kind}\\n\\n"
-            f"### Problem / details\\n{details or 'Not provided'}\\n\\n"
-            f"### Suggested improvement\\n{improvement or 'Not provided'}\\n\\n"
-            "---\\nSubmitted from VODRIFT desktop app."
+            f"### Feedback type\n{kind}\n\n"
+            f"### Problem / details\n{details or 'Not provided'}\n\n"
+            f"### Suggested improvement\n{improvement or 'Not provided'}\n\n"
+            "---\nSubmitted from VODRIFT desktop app."
         )
         answer = QMessageBox.warning(
             self, "Public feedback submission",
