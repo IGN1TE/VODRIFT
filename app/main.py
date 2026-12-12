@@ -280,7 +280,11 @@ class MainWindow(QMainWindow):
         self.tiktok_auth_worker: TikTokAuthWorker | None = None
         self.tiktok_publish_worker: TikTokPublishWorker | None = None
         self.update_worker: UpdateCheckWorker | None = None
-        self.update_stage_worker: UpdateStageWorker | None = None\n        self.live_capture: FFmpegLiveCapture | None = None\n        self.live_capture_buffer: RollingCaptureBuffer | None = None\n        self.saved_live_moment_id: str | None = None\n        self.moment_export_worker: MomentExportWorker | None = None
+        self.update_stage_worker: UpdateStageWorker | None = None
+        self.live_capture: FFmpegLiveCapture | None = None
+        self.live_capture_buffer: RollingCaptureBuffer | None = None
+        self.saved_live_moment_id: str | None = None
+        self.moment_export_worker: MomentExportWorker | None = None\n        self.live_capture: FFmpegLiveCapture | None = None\n        self.live_capture_buffer: RollingCaptureBuffer | None = None\n        self.saved_live_moment_id: str | None = None\n        self.moment_export_worker: MomentExportWorker | None = None
         self._close_after_publish_worker = False
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
@@ -368,6 +372,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._library_page())
         self.stack.addWidget(self._twitch_page())
         self.stack.addWidget(self._clips_page())
+        self.stack.addWidget(self._live_capture_page())
         self.stack.addWidget(self._hardware_page())
         self.stack.addWidget(self._publishing_page())
         self.stack.addWidget(self._settings_page())
@@ -378,9 +383,9 @@ class MainWindow(QMainWindow):
         if index==0: self.refresh_overview()
         elif index==1: self.refresh_library()
         elif index==2: self.refresh_twitch_status()
-        elif index==4: self.refresh_hardware()
+        elif index==5: self.refresh_hardware()
         elif index==3: self.refresh_clip_library()
-        elif index==5: self.refresh_publish_queue()
+        elif index==6: self.refresh_publish_queue()
 
     def _page(self,title,subtitle=""):
         page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(36,30,36,30); layout.setSpacing(18)
@@ -1408,6 +1413,13 @@ class MainWindow(QMainWindow):
                 self._close_after_jobs = True
                 self.job_worker.stop(timeout=0)
                 self.shutdown_timer.start()
+            return
+        if getattr(self, "live_capture", None) and self.live_capture.running:
+            self.live_capture.stop(timeout=10.0)
+        if getattr(self, "moment_export_worker", None) and self.moment_export_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Finishing the saved-moment export before closing…")
+            self.moment_export_worker.finished.connect(self.close)
             return
         if getattr(self, "folder_watcher", None):
             self.folder_watcher.stop(timeout=5.0)
