@@ -1,6 +1,7 @@
 """VODRIFT Studio — Twitch VOD library and local clipping foundation."""
 from __future__ import annotations
 import re, sys, webbrowser, threading, json
+from urllib.parse import urlencode
 from datetime import date, time, datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -10,7 +11,7 @@ from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QComboBox, QStackedWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView,
-    QFormLayout, QInputDialog, QCheckBox,
+    QFormLayout, QInputDialog, QCheckBox, QPlainTextEdit,
 )
 from app.config import APP_DIR, load_settings, save_settings
 from app.hardware import detect_hardware, recommended_profile
@@ -395,7 +396,8 @@ class MainWindow(QMainWindow):
         nav_items = [("Overview","⌂   Overview"),("VOD Library","▤   VOD Library"),
                      ("Twitch","◉   Twitch"),("Clip Studio","✂   Clip Studio"),
                      ("Live Capture","●   Live Capture"),("Hardware","◈   Hardware"),
-                     ("Publishing","◷   Publishing"),("Settings","⚙   Settings")]
+                     ("Publishing","◷   Publishing"),("Settings","⚙   Settings"),
+                     ("Feedback","✉   Feedback")]
         for index, (name, label) in enumerate(nav_items):
             button = QPushButton(label); button.setObjectName("nav"); button.setCheckable(True)
             button.clicked.connect(lambda checked=False, i=index: self.show_page(i))
@@ -414,6 +416,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._hardware_page())
         self.stack.addWidget(self._publishing_page())
         self.stack.addWidget(self._settings_page())
+        self.stack.addWidget(self._feedback_page())
 
     def show_page(self,index):
         self.stack.setCurrentIndex(index)
@@ -1934,6 +1937,97 @@ class MainWindow(QMainWindow):
         self._configure_folder_watcher()
         self.stat_profile.value_label.setText(self.settings["profile"])
         QMessageBox.information(self,"Settings saved","Your VODRIFT settings have been saved.")
+
+
+    def _feedback_page(self):
+        page, layout = self._page(
+            "Send feedback",
+            "Tell us what broke, what feels clunky, or what you would love VODRIFT to do next."
+        )
+        card = panel()
+        form = QFormLayout(card)
+        form.setContentsMargins(20, 18, 20, 18)
+        self.feedback_type = QComboBox()
+        self.feedback_type.addItems(["Problem / bug report", "Improvement idea", "General feedback"])
+        self.feedback_title = QLineEdit()
+        self.feedback_title.setPlaceholderText("A short summary")
+        self.feedback_problem = QPlainTextEdit()
+        self.feedback_problem.setPlaceholderText("What happened? Include steps to reproduce a problem, if relevant.")
+        self.feedback_problem.setMinimumHeight(120)
+        self.feedback_idea = QPlainTextEdit()
+        self.feedback_idea.setPlaceholderText("What would you change or like to see added? (Optional)")
+        self.feedback_idea.setMinimumHeight(100)
+        form.addRow("Feedback type", self.feedback_type)
+        form.addRow("Summary", self.feedback_title)
+        form.addRow("Problem / details", self.feedback_problem)
+        form.addRow("Suggested improvement", self.feedback_idea)
+        layout.addWidget(card)
+        privacy = QLabel(
+            "Submissions are created as public GitHub issues and then automatically archived "
+            "in the VODRIFT repository's feedback folder. Do not include passwords, access tokens, "
+            "private links or other sensitive information. A GitHub account is required to confirm submission."
+        )
+        privacy.setObjectName("muted")
+        privacy.setWordWrap(True)
+        layout.addWidget(privacy)
+        actions = QHBoxLayout()
+        send = QPushButton("Send feedback")
+        send.setObjectName("primary")
+        send.clicked.connect(self.send_feedback)
+        actions.addWidget(send)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+        self.feedback_status = QLabel("")
+        self.feedback_status.setObjectName("muted")
+        self.feedback_status.setWordWrap(True)
+        layout.addWidget(self.feedback_status)
+        layout.addStretch(1)
+        return page
+
+    def send_feedback(self):
+        summary = self.feedback_title.text().strip()
+        details = self.feedback_problem.toPlainText().strip()
+        improvement = self.feedback_idea.toPlainText().strip()
+        if not summary:
+            QMessageBox.information(self, "Summary required", "Add a short summary before sending feedback.")
+            self.feedback_title.setFocus()
+            return
+        if not details and not improvement:
+            QMessageBox.information(
+                self, "Feedback required",
+                "Describe the problem or add an improvement idea before sending."
+            )
+            return
+        kind = self.feedback_type.currentText()
+        body = (
+            f"### Feedback type\\n{kind}\\n\\n"
+            f"### Problem / details\\n{details or 'Not provided'}\\n\\n"
+            f"### Suggested improvement\\n{improvement or 'Not provided'}\\n\\n"
+            "---\\nSubmitted from VODRIFT desktop app."
+        )
+        answer = QMessageBox.warning(
+            self, "Public feedback submission",
+            "Your feedback will be submitted as a public GitHub issue and archived in the VODRIFT "
+            "feedback folder. Do not include passwords, tokens, private links or personal information. "
+            "You will need to sign in to GitHub and confirm the issue in your browser. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        query = urlencode({
+            "template": "feedback.md",
+            "title": f"[Feedback] {summary}",
+            "body": body,
+            "labels": "feedback",
+        })
+        url = "https://github.com/IGN1TE/VODRIFT/issues/new?" + query
+        if QDesktopServices.openUrl(QUrl(url)):
+            self.feedback_status.setText(
+                "Feedback draft opened in your browser. Sign in to GitHub and select Submit new issue to finish."
+            )
+        else:
+            QMessageBox.warning(self, "Could not open browser", "Open this URL manually: " + url)
 
 def main():
     app=QApplication(sys.argv); app.setApplicationName("VODRIFT Studio")
