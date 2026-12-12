@@ -12,7 +12,7 @@ class ProcessingHistoryTests(unittest.TestCase):
             vod_id = db.add_twitch_vod({
                 "id": "12345", "title": "Ranked clutch", "url": "https://twitch.tv/videos/12345",
                 "thumbnail_url": "https://example.invalid/thumb.jpg",
-                "created_at": "2026-12-10T10:00:00Z", "language": "en",
+                "created_at": "2026-12-10T10:00:00Z", "duration": "1h2m3s", "language": "en",
                 "view_count": 250, "user_name": "creator",
             })
             item = db.get_vod(vod_id)
