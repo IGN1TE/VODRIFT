@@ -1,5 +1,5 @@
 # VODRIFT feedback archive
 
-New feedback submitted through the desktop app is automatically saved here by GitHub Actions. Each submission is stored as `issue-<number>.md` and linked to its public GitHub issue for discussion.
+Feedback sent from the desktop app is written directly by the Cloudflare feedback gateway. Submissions are stored as dated Markdown files under this folder.
 
-Please do not submit passwords, access tokens, private links or personal information. Feedback issues and this archive are public.
+All feedback is public. Do not submit passwords, access tokens, private links or personal information.
