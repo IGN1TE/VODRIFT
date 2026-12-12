@@ -7,7 +7,7 @@ VODRIFT is a Windows-first creator studio for turning long gaming streams into s
 > Status: the desktop app includes Twitch VOD discovery, local media import, audio-based candidate detection, basic trimming, vertical 9:16 rendering, and an approval-first two-post queue. Local clipping and export work without Twitch or TikTok developer accounts. TikTok API publishing is an optional advanced integration and still requires developer-app approval; the normal workflow is to upload exported MP4s manually. The end-to-end pipeline is not yet production-ready. OBS replay-buffer controls require OBS WebSocket to be enabled and configured locally. The recommended reliable full-session workflow remains OBS local recording plus watched-folder import.
 
 ## Current features
-- PySide6 dashboard with Overview, VOD Library, Twitch, Clip Studio, Live Capture, Hardware, Publishing and Settings pages.
+- PySide6 dashboard with Overview, VOD Library, Twitch, Clip Studio, Live Capture, Hardware, Publishing, Settings and an in-app Feedback page.
 - Four selectable appearance themes (Midnight, Snow, Matrix and Neon), plus a System mode that follows the operating-system light/dark preference where the platform exposes it.
 - Import local MP4, MKV, MOV, AVI, WebM, M4V and TS recordings with background folder discovery and FFprobe metadata probing.
 - SQLite-backed VOD library with search and metadata.
@@ -48,6 +48,9 @@ Use **Create vertical TikTok clip** from the VOD Library to render a 9:16 crop o
 The normal workflow is to export approved MP4 clips and upload them manually in TikTok; no TikTok developer account is needed. An optional direct-post API integration exists for advanced testing, but requires a developer app, approved `video.publish` scope, and authorized account. Those credentials are not something an everyday streamer should have to create. VODRIFT does not embed developer secrets.
 
 See [Publishing setup](docs/PUBLISHING.md).
+
+## Feedback
+Use the **Feedback** page in VODRIFT to report a problem or suggest an improvement. The app opens a prefilled public GitHub feedback issue for final confirmation; GitHub Actions then archives the submission under `feedback/`. A GitHub account is required to submit. Feedback issues and archived files are public, so never include passwords, tokens, private links or personal information.
 
 ## Tests
 Run `python -m unittest discover -s tests -v`.
