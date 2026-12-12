@@ -357,7 +357,8 @@ class MainWindow(QMainWindow):
         side.addWidget(brand); side.addWidget(tagline); side.addSpacing(28)
         nav_items = [("Overview","⌂   Overview"),("VOD Library","▤   VOD Library"),
                      ("Twitch","◉   Twitch"),("Clip Studio","✂   Clip Studio"),
-                     ("Hardware","◈   Hardware"),("Publishing","◷   Publishing"),("Settings","⚙   Settings")]
+                     ("Live Capture","●   Live Capture"),("Hardware","◈   Hardware"),
+                     ("Publishing","◷   Publishing"),("Settings","⚙   Settings")]
         for index, (name, label) in enumerate(nav_items):
             button = QPushButton(label); button.setObjectName("nav"); button.setCheckable(True)
             button.clicked.connect(lambda checked=False, i=index: self.show_page(i))
