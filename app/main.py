@@ -218,6 +218,24 @@ class UpdateCheckWorker(QThread):
             self.failed.emit(f"Unexpected update-check error: {exc}")
 
 
+class UpdateStageWorker(QThread):
+    """Download and verify a confirmed update without freezing the UI."""
+    staged = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, update, parent=None):
+        super().__init__(parent)
+        self.update = update
+
+    def run(self):
+        try:
+            self.staged.emit(stage_windows_update(self.update))
+        except UpdateError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(f"Unexpected update-install error: {exc}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -244,6 +262,7 @@ class MainWindow(QMainWindow):
         self.tiktok_auth_worker: TikTokAuthWorker | None = None
         self.tiktok_publish_worker: TikTokPublishWorker | None = None
         self.update_worker: UpdateCheckWorker | None = None
+        self.update_stage_worker: UpdateStageWorker | None = None
         self._close_after_publish_worker = False
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
@@ -1480,13 +1499,28 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             self.update_status.setText(f"Update {update.version} is available when you're ready.")
             return
+        self.update_button.setEnabled(False)
+        self.update_status.setText(f"Downloading and verifying VODRIFT {update.version}…")
+        self.update_stage_worker = UpdateStageWorker(update, self)
+        self.update_stage_worker.staged.connect(self._update_staged)
+        self.update_stage_worker.failed.connect(self._update_stage_failed)
+        self.update_stage_worker.finished.connect(
+            lambda: self.update_button.setEnabled(True)
+        )
+        self.update_stage_worker.start()
+
+    def _update_staged(self, launcher):
+        self.update_status.setText("Update verified. Restarting VODRIFT…")
         try:
-            launcher = stage_windows_update(update)
             launch_staged_update(launcher)
             QApplication.quit()
         except UpdateError as exc:
-            self.update_status.setText("Update staging failed.")
+            self.update_status.setText("Could not launch the installer.")
             QMessageBox.warning(self, "VODRIFT update", str(exc))
+
+    def _update_stage_failed(self, message):
+        self.update_status.setText("Update download or verification failed.")
+        QMessageBox.warning(self, "VODRIFT update", message)
 
     def _update_check_failed(self, message):
         self.update_status.setText("Update check failed.")
