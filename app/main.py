@@ -535,7 +535,7 @@ class MainWindow(QMainWindow):
         card = panel()
         form = QFormLayout(card)
         form.setContentsMargins(20, 18, 20, 18)
-        self.capture_source_edit = QLineEdit(self.settings.get("live_capture_source", ""))
+        self.live_capture_signals = LiveCaptureSignals(self)\n        self.live_capture_signals.error.connect(lambda message: self.statusBar().showMessage("Live capture: " + message, 15000))\n        self.capture_source_edit = QLineEdit(self.settings.get("live_capture_source", ""))
         self.capture_source_edit.setPlaceholderText("rtmp://127.0.0.1:1935/live/stream")
         form.addRow("Input URL or file", self.capture_source_edit)
         hint = QLabel(
@@ -592,7 +592,7 @@ class MainWindow(QMainWindow):
             )
             self.live_capture = FFmpegLiveCapture(
                 self.live_capture_buffer, ["-i", source], segment_seconds=5,
-                on_error=lambda message: self.statusBar().showMessage("Live capture: " + message, 15000),
+                on_error=lambda message: self.live_capture_signals.error.emit(message),
             )
             self.live_capture.start()
             self.saved_live_moment_id = None
