@@ -189,6 +189,35 @@ class JobHandlerTests(unittest.TestCase):
                 manual_clip_render_handler(job, FakeContext(), database)
         self.assertEqual(database.events[-1][0][1:3], ("vertical_clip_render", "failed"))
 
+    def test_manual_layered_vertical_render_uses_facecam_options(self):
+        database = FakeDatabase()
+        context = FakeContext()
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "facecam.mp4"
+            output.write_bytes(b"rendered")
+            facecam = Path(temp) / "facecam-source.mp4"
+            facecam.write_bytes(b"source")
+            job = {"payload": {
+                "vod_id": 31, "source": "/gameplay.mp4", "destination": str(output),
+                "start_seconds": 15, "duration_seconds": 25, "kind": "layered_vertical",
+                "facecam": str(facecam), "layout": "split", "background": "solid",
+            }}
+            with patch("app.services.job_handlers.render_layered_vertical_clip", return_value=output) as render:
+                message = manual_clip_render_handler(job, context, database)
+            self.assertIn("facecam.mp4", message)
+            self.assertEqual(render.call_args.args[:4], (Path("/gameplay.mp4"), facecam, output, 15.0))
+            self.assertEqual(render.call_args.kwargs, {"layout": "split", "background": "solid"})
+            self.assertEqual(database.events[-1][0][1:3], ("layered_vertical_clip_render", "completed"))
+
+    def test_manual_layered_vertical_render_rejects_missing_facecam(self):
+        job = {"payload": {
+            "vod_id": 32, "source": "/gameplay.mp4", "destination": "/out.mp4",
+            "start_seconds": 0, "duration_seconds": 10, "kind": "layered_vertical",
+            "facecam": "/missing/facecam.mp4", "layout": "floating", "background": "blur",
+        }}
+        with self.assertRaisesRegex(ValueError, "facecam"):
+            manual_clip_render_handler(job, FakeContext(), FakeDatabase())
+
     def test_manual_clip_render_handler_rejects_unknown_kind(self):
         job = {"payload": {
             "vod_id": 22, "source": "/source.mp4", "destination": "/out.mp4",
