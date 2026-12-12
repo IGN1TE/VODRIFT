@@ -86,6 +86,24 @@ class JobHandlerTests(unittest.TestCase):
             daily_clip_pipeline_handler(job, FakeContext(), database, object())
         self.assertEqual(database.events[-1][0][1:3], ("daily_clip_pipeline", "failed"))
 
+    def test_daily_pipeline_shutdown_interruption_is_not_marked_failed(self):
+        database = FakeDatabase()
+
+        class StoppingContext(FakeContext):
+            def check_cancelled(self):
+                raise JobCancelled("shutdown requested")
+
+        job = {"payload": {
+            "vod_id": 24,
+            "source": "/source.mp4",
+            "output": "/output",
+            "posting_day": "2026-12-10",
+            "timezone": "UTC",
+        }}
+        with self.assertRaises(JobCancelled):
+            daily_clip_pipeline_handler(job, StoppingContext(), database, object())
+        self.assertEqual(database.events[-1][0][1:3], ("daily_clip_pipeline", "cancelled"))
+
     def test_daily_pipeline_handler_records_failure(self):
         database = FakeDatabase()
         job = {"payload": {
