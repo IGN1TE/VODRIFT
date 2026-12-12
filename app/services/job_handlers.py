@@ -135,6 +135,7 @@ def manual_clip_render_handler(job: dict, context, database) -> str:
                 raise ValueError("Vertical background must be blur, solid or zoom.")
             output = render_layered_vertical_clip(
                 source, facecam, destination, start_seconds, duration_seconds,
+                facecam_start_seconds=float(payload.get("facecam_start_seconds", start_seconds)),
                 layout=layout, background=background,
             )
         elif kind == "vertical":
