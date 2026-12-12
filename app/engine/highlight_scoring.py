@@ -11,6 +11,7 @@ DEFAULT_SIGNAL_WEIGHTS = {
     "gameplay_event": 16.0,
     "facecam_reaction": 10.0,
     "visual_activity": 8.0,
+    "scene_change": 3.0,
 }
 
 def _overlap(candidate: dict, detection: Any) -> bool:
@@ -67,6 +68,7 @@ def rank_highlights(candidates: Iterable[dict], detections: Iterable[Any] = (),
                 continue
             kind, confidence, evidence = _signal(detection)
             category = ("visual_activity" if kind == "visual_activity" else
+                        "scene_change" if kind == "scene_change" else
                         "chat_spike" if kind == "chat_spike" else
                         "facecam_reaction" if kind == "facecam_reaction" else
                         "gameplay_event" if kind in {"kill", "clutch", "victory", "objective"} else None)
