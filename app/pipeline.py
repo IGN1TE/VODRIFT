@@ -12,6 +12,7 @@ from app.engine.scenedetect_adapter import PySceneDetectAdapter
 from app.engine.adaptive_editing import suggest_adaptive_recipe
 from app.editor.vertical import render_vertical_clip, EditError
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
+from app.services.job_worker import JobCancelled
 
 EXCITEMENT_TERMS = (
     "no way", "oh my god", "lets go", "let's go", "insane", "clutch",
@@ -117,7 +118,12 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
     created = []
     for index, candidate in enumerate(chosen, 1):
         if on_progress:
-            on_progress(40 + (index - 1) * 25, f"Rendering clip {index} of {len(chosen)}")
+            try:
+                on_progress(40 + (index - 1) * 25, f"Rendering clip {index} of {len(chosen)}")
+            except JobCancelled:
+                for partial in created_paths:
+                    partial.unlink(missing_ok=True)
+                raise
         base_name = f"{safe}_vertical_{day.isoformat()}_{index}"
         destination = output_directory / f"{base_name}.mp4"
         suffix = 2
@@ -141,6 +147,11 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
                                  captions=clip_captions)
             if not destination.is_file() or destination.stat().st_size <= 0:
                 raise PipelineError(f"Renderer did not produce a usable file for candidate {index}.")
+        except JobCancelled:
+            for partial in created_paths:
+                partial.unlink(missing_ok=True)
+            destination.unlink(missing_ok=True)
+            raise
         except (EditError, OSError, PipelineError) as exc:
             for partial in created_paths:
                 partial.unlink(missing_ok=True)
@@ -167,12 +178,21 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
                                      and row["end_seconds"] == candidate.end_seconds), {}),
         })
         if on_progress:
-            on_progress(40 + index * 25, f"Rendered clip {index} of {len(chosen)}")
+            try:
+                on_progress(40 + index * 25, f"Rendered clip {index} of {len(chosen)}")
+            except JobCancelled:
+                for partial in created_paths:
+                    partial.unlink(missing_ok=True)
+                raise
     try:
         if on_progress:
             on_progress(95, "Adding clips to approval queue")
         ids = schedule_two_daily(queue, videos, day, timezone,
                                  first_post, second_post, captions)
+    except JobCancelled:
+        for rendered in created_paths:
+            rendered.unlink(missing_ok=True)
+        raise
     except QueueError as exc:
         for rendered in created_paths:
             rendered.unlink(missing_ok=True)
