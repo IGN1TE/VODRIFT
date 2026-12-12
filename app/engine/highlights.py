@@ -100,6 +100,36 @@ def analyze_audio(source: Path, *, clip_seconds: float = 30.0,
     selected.sort(key=lambda item: item.start_seconds)
     return selected
 
+
+def _select_whisper_runtime(ctranslate2_module=None) -> tuple[str, str]:
+    """Choose a supported Whisper runtime, preferring CUDA and preserving CPU fallback."""
+    if ctranslate2_module is None:
+        try:
+            import ctranslate2 as ctranslate2_module
+        except ImportError as exc:
+            raise HighlightError(
+                "Optional speech recognition requires faster-whisper and CTranslate2."
+            ) from exc
+
+    try:
+        cuda_types = ctranslate2_module.get_supported_compute_types("cuda")
+    except Exception:
+        cuda_types = set()
+
+    if "float16" in cuda_types:
+        return "cuda", "float16"
+    if "int8_float16" in cuda_types:
+        return "cuda", "int8_float16"
+
+    try:
+        cpu_types = ctranslate2_module.get_supported_compute_types("cpu")
+    except Exception:
+        cpu_types = set()
+
+    if "int8" in cpu_types:
+        return "cpu", "int8"
+    return "cpu", "float32"
+
 def transcribe_optional(source: Path, *, model_size: str = "tiny", max_seconds: int = 600) -> list[dict]:
     """Optional speech transcription. Installs nothing automatically."""
     try:
@@ -111,7 +141,8 @@ def transcribe_optional(source: Path, *, model_size: str = "tiny", max_seconds: 
     with tempfile.TemporaryDirectory(prefix="vodrift-whisper-") as folder:
         audio = Path(folder) / "speech.wav"
         _extract_audio(Path(source), audio, max_seconds=max_seconds)
-        model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        device, compute_type = _select_whisper_runtime()
+        model = WhisperModel(model_size, device=device, compute_type=compute_type)
         segments, _ = model.transcribe(str(audio), vad_filter=True)
         output = []
         for segment in segments:
