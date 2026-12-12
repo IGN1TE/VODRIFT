@@ -16,6 +16,7 @@ APP_DIR = _app_dir()
 CONFIG_PATH = APP_DIR / "settings.json"
 DEFAULT_SETTINGS: dict[str, Any] = {
     "profile": "Auto",
+    "theme": "System",
     "output_directory": str(Path.home() / "Videos" / "VODRIFT"),
     "auto_process": False,
     "use_visual_analysis": True,
