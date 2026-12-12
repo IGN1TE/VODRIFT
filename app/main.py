@@ -225,9 +225,10 @@ class OBSControlWorker(QThread):
             if self.action == "connect":
                 version = client.get_version()
                 status = client.get_record_status()
+                replay = client.request("GetReplayBufferStatus")
                 result = {"version": version.get("obsVersion", "unknown"),
                           "recording": bool(status.get("outputActive", False)),
-                          "replay_buffer": bool(status.get("outputActive", False))}
+                          "replay_buffer": bool(replay.get("outputActive", False))}
             elif self.action == "start":
                 result = client.start_recording()
             elif self.action == "stop":
@@ -678,7 +679,8 @@ class MainWindow(QMainWindow):
         if action == "connect":
             self.obs_status.setText(
                 f"Connected to OBS {result.get('version', 'unknown')}. "
-                f"Recording: {'active' if result.get('recording') else 'stopped'}."
+                f"Recording: {'active' if result.get('recording') else 'stopped'}; "
+                f"replay buffer: {'enabled' if result.get('replay_buffer') else 'disabled'}."
             )
         elif action == "start":
             self.obs_status.setText("OBS recording started.")
