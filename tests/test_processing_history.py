@@ -25,6 +25,17 @@ class ProcessingHistoryTests(unittest.TestCase):
             self.assertEqual(history[0]["details"], "3 candidates")
             self.assertEqual(db.get_vod(vod_id)["processing_status"], "completed")
 
+    def test_library_search_matches_twitch_broadcaster_and_language_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "vodrift.sqlite3")
+            vod_id = db.add_twitch_vod({
+                "id": "98765", "title": "Late night stream",
+                "user_name": "PixelPilot", "language": "en",
+            })
+            self.assertEqual([item["id"] for item in db.list_vods("PixelPilot")], [vod_id])
+            self.assertEqual([item["id"] for item in db.list_vods("98765")], [vod_id])
+            self.assertEqual([item["id"] for item in db.list_vods("en")], [vod_id])
+
     def test_twitch_vod_upsert_does_not_duplicate(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Database(Path(tmp) / "vodrift.sqlite3")
