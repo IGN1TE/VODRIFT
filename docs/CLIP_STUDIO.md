@@ -18,11 +18,12 @@ Choose **Create vertical TikTok clip** in the VOD Library, then enter the start 
 The editor module accepts timestamped transcript segments and writes an SRT file for FFmpeg subtitle burn-in. This is available to the pipeline/API layer; the desktop UI does not yet automatically transcribe and caption each clip.
 
 ## Current limitations
-- Center crop only; no facecam detection or smart subject tracking yet.
-- No timeline editor, effect presets or automatic zooms yet.
-- Optional speech-to-text can provide transcript segments, but caption generation is not yet fully wired into the desktop workflow.
+- Facecam must be supplied as a separate local recording. VODRIFT does not automatically detect, extract or track a facecam from a single mixed stream recording.
+- Gameplay and facecam use the same clip start offset; there is no independent sync-offset control yet.
+- No timeline editor, keyframe controls or smart subject tracking yet.
+- SRT burn-in is supported by the renderer, but automatic speech-to-caption generation is not yet wired into the desktop workflow.
 
 
 ## Gameplay + facecam layouts
 
-From VOD Library, select a local gameplay recording and choose **Create vertical TikTok clip**. Pick **Gameplay + facecam overlay** to combine a separate facecam recording with the gameplay source. VODRIFT offers a floating facecam overlay or a top/bottom split-screen layout, plus blurred, solid-black or zoomed gameplay backgrounds. The facecam recording must cover the requested clip time range; both files are kept unchanged and the result is rendered as a new MP4.
+From VOD Library, select a local gameplay recording and choose **Create vertical TikTok clip**. Pick **Gameplay + facecam overlay** to combine a separate facecam recording with the gameplay source. VODRIFT offers a floating facecam overlay or a top/bottom split-screen layout, plus blurred, solid-black or zoomed gameplay backgrounds. The facecam recording must cover the same requested start and duration as the gameplay recording. The two recordings are assumed to share a common timeline; adjust/synchronize them externally before importing if they were started at different times. Both files are kept unchanged and the result is rendered as a new MP4.
