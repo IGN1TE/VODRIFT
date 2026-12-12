@@ -53,8 +53,10 @@ class AcquisitionTests(unittest.TestCase):
             root = Path(tmp)
             (root / "one.mp4").write_bytes(b"clip")
             db = Database(root / "db.sqlite3")
-            with patch("app.services.importer.probe_duration", return_value=5.0):
+            with patch("app.services.folder_watcher.probe_duration", return_value=5.0):
                 watcher = FolderWatcher(db, [root], interval_seconds=5)
+                # First observation records the file signature; second confirms stability.
+                watcher.scan_once()
                 result = watcher.scan_once()
             self.assertEqual(len(result[str(root)]), 1)
             with self.assertRaises(ValueError):
