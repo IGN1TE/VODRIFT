@@ -43,9 +43,9 @@ def run_h264_with_fallback(
             )
             if result.returncode == 0:
                 return result
-            errors.append((result.stderr or "NVENC encoding failed")[-1800:])
+            errors.append("h264_nvenc: " + (result.stderr or "encoding failed")[-1800:])
         except (OSError, subprocess.TimeoutExpired) as exc:
-            errors.append(f"NVENC encoding failed: {exc}")
+            errors.append(f"h264_nvenc: encoding failed: {exc}")
 
     try:
         result = runner(
@@ -66,7 +66,7 @@ def run_h264_with_fallback(
             detail = f"{errors[-1]}; {detail}"
         raise RuntimeError(detail) from exc
     if result.returncode != 0:
-        cpu_error = (result.stderr or "CPU encoding failed")[-1800:]
+        cpu_error = "libx264: " + (result.stderr or "encoding failed")[-1800:]
         detail = "; ".join(errors + [cpu_error])
         raise RuntimeError(detail)
     return result
