@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from app.pipeline import create_daily_clip_batch
 from app.engine.clipping import render_clip
-from app.editor.vertical import render_vertical_clip
+from app.editor.vertical import render_vertical_clip, render_layered_vertical_clip
 from app.engine.detectors import Detection
 from app.engine.detector_adapters import DetectorRegistry
 from app.services.creator_profiles import CreatorProfileStore
@@ -108,8 +108,8 @@ def manual_clip_render_handler(job: dict, context, database) -> str:
         raise ValueError("Manual clip job is missing: " + ", ".join(missing))
 
     kind = str(payload["kind"])
-    if kind not in {"clip", "vertical"}:
-        raise ValueError("Manual clip job kind must be 'clip' or 'vertical'.")
+    if kind not in {"clip", "vertical", "layered_vertical"}:
+        raise ValueError("Manual clip job kind must be 'clip', 'vertical' or 'layered_vertical'.")
     try:
         vod_id = int(payload["vod_id"])
         start_seconds = float(payload["start_seconds"])
@@ -117,13 +117,27 @@ def manual_clip_render_handler(job: dict, context, database) -> str:
     except (TypeError, ValueError) as exc:
         raise ValueError("Manual clip job has invalid VOD or timing values.") from exc
 
-    operation = "vertical_clip_render" if kind == "vertical" else "clip_render"
+    operation = "layered_vertical_clip_render" if kind == "layered_vertical" else ("vertical_clip_render" if kind == "vertical" else "clip_render")
     context.progress(5, "Preparing FFmpeg render…")
     database.record_processing(vod_id, operation, "running", "Queued for background FFmpeg rendering.", finished=False)
     try:
         source = Path(payload["source"])
         destination = Path(payload["destination"])
-        if kind == "vertical":
+        if kind == "layered_vertical":
+            facecam = Path(payload.get("facecam", ""))
+            layout = str(payload.get("layout", "floating"))
+            background = str(payload.get("background", "blur"))
+            if not facecam.is_file():
+                raise ValueError("The selected facecam recording does not exist.")
+            if layout not in {"floating", "split"}:
+                raise ValueError("Facecam layout must be floating or split.")
+            if background not in {"blur", "solid", "zoom"}:
+                raise ValueError("Vertical background must be blur, solid or zoom.")
+            output = render_layered_vertical_clip(
+                source, facecam, destination, start_seconds, duration_seconds,
+                layout=layout, background=background,
+            )
+        elif kind == "vertical":
             output = render_vertical_clip(source, destination, start_seconds, duration_seconds)
         else:
             output = render_clip(source, destination, start_seconds, duration_seconds)
