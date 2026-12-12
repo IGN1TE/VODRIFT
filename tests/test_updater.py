@@ -8,7 +8,9 @@ from app.services.updater import _version_tuple, check_for_update, UpdateError
 class UpdaterTests(unittest.TestCase):
     def test_version_parsing(self):
         self.assertGreater(_version_tuple("v1.10.0"), _version_tuple("v1.9.9"))
-        self.assertEqual(_version_tuple("0.2.0"), (0, 2, 0))
+        self.assertEqual(_version_tuple("0.2.0"), (0, 2, 0, 0))
+        self.assertEqual(_version_tuple("v1.2"), _version_tuple("1.2.0.0"))
+        self.assertEqual(_version_tuple("1.2.0"), (1, 2, 0, 0))
 
     @patch("app.services.updater.urllib.request.urlopen")
     def test_latest_release_asset_and_digest(self, mocked):
