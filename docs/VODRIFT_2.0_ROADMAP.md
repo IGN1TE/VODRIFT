@@ -210,3 +210,9 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Job listing and atomic claiming now expose parsed checkpoint data as a separate field.
 - Added regression tests for message preservation, checkpoint round-trip, invalid checkpoint payloads and migration of an existing pre-checkpoint jobs database.
 - CI is pending on the new branch; no integration of checkpoint-aware resume into every worker is claimed yet.
+
+
+### December 12, 2026 — interruption history correctness
+- Daily pipeline shutdown interruptions now record a `cancelled` processing-history outcome instead of a false `failed` outcome. The durable job itself remains recoverable and is requeued by the worker on restart.
+- Added a regression test proving a shutdown cancellation is distinguished from a real pipeline failure.
+- This corrects the per-VOD audit trail; it does not claim mid-FFmpeg cancellation or automatic resume from arbitrary render offsets.
