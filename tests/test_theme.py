@@ -1,3 +1,5 @@
+from PySide6.QtCore import Qt
+
 from app.ui.theme import build_stylesheet, effective_theme_name
 
 
@@ -50,7 +52,3 @@ def test_system_theme_handles_unavailable_platform_style_hints():
             raise RuntimeError("platform style hints unavailable")
 
     assert effective_theme_name("System", BrokenApplication()) == "Midnight"
-
-
-# Import Qt only in tests so the fake platform adapter stays explicit.
-from PySide6.QtCore import Qt
