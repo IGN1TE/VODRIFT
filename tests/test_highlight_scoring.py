@@ -43,6 +43,13 @@ class HighlightScoringTests(unittest.TestCase):
         self.assertEqual(ranked[0]["score_breakdown"]["evidence_contributions"]["visual_activity"], 4.0)
         self.assertTrue(any("visual_activity" in reason for reason in ranked[0]["ranking_reasons"]))
 
+    def test_scene_transition_is_a_weak_supporting_signal(self):
+        candidate = {"start_seconds": 10, "end_seconds": 30, "score": 60}
+        evidence = [Detection(18, 22, "scene_change", 0.6, "adaptive scene transition", "pyscenedetect")]
+        ranked = rank_highlights([candidate], evidence)
+        self.assertEqual(ranked[0]["score_breakdown"]["evidence_contributions"]["scene_change"], 1.8)
+        self.assertTrue(any("scene_change" in reason for reason in ranked[0]["ranking_reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()
