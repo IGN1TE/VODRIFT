@@ -35,5 +35,9 @@ candidates = analyze_audio(Path("stream.mp4"), clip_seconds=30, max_results=12)
 save_highlights(candidates, Path("highlights.json"))
 ```
 
+## Hardware-accelerated rendering
+
+Clip, vertical, and layered-vertical exports check whether the installed FFmpeg build advertises NVIDIA NVENC. When available, VODRIFT attempts H.264 NVENC using a quality-based constant-quality setting. If the GPU encoder cannot initialize or fails during rendering, the same export is retried with the existing `libx264` CPU settings. Systems without NVENC go directly to CPU encoding. An FFmpeg build listing NVENC does not guarantee a compatible NVIDIA GPU/driver is available; successful runtime initialization is the deciding check.
+
 ## Limitations
 The current detector does not reliably identify kills, clutches, jokes or reactions. It does not yet inspect game HUDs, kill feeds or controller/game telemetry. Treat its results as a shortlist for human review, not confirmed highlights.
