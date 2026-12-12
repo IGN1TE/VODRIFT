@@ -1,0 +1,42 @@
+# Twitch connection setup
+
+Everyday streamers do **not** need to register a Twitch developer app. Packaged VODRIFT releases are designed to include the app owner's shared public Client ID; the streamer only connects their own Twitch account in the browser. The developer-console steps below are for the VODRIFT maintainer setting up a release, not for each streamer.
+
+VODRIFT is designed to ship with one shared Twitch **Public** application. Testers should not have to register their own developer app or paste a Client ID.
+
+## One-time owner setup
+
+1. Sign in to the Twitch account that will own VODRIFT's developer application and enable two-factor authentication.
+2. Open the [Twitch Developer Console](https://dev.twitch.tv/console/apps) and register an application named **VODRIFT**.
+3. Set OAuth Redirect URL to exactly `http://localhost:17563`.
+4. Select the application category that accurately describes VODRIFT and choose **Public** as the client type.
+5. Copy the generated **Client ID**. Do not create or distribute a client secret; desktop PKCE does not use one.
+6. In the GitHub repository, open **Settings → Secrets and variables → Actions → New repository secret**. Name it `VODRIFT_TWITCH_CLIENT_ID` and paste the Client ID as its value.
+7. Build a new VODRIFT release. The Windows build workflows inject this public identifier into the packaged app. Existing releases are not retroactively changed.
+
+The Client ID is public by design. Never put a Twitch client secret in the desktop app, repository, or release workflow.
+
+## For testers
+
+1. Install the current VODRIFT release.
+2. Open **Twitch** and choose **Connect Twitch**. The shared Client ID is preconfigured; no developer-console setup is required.
+3. Approve the requested permission in the browser and return to VODRIFT.
+4. Choose **Refresh VODs** to discover your archived broadcasts.
+
+Tokens are stored using the operating system credential store through Python keyring. Disconnect removes the saved VODRIFT Twitch credentials.
+
+## Development builds
+
+A developer running VODRIFT from source can set `VODRIFT_TWITCH_CLIENT_ID` in the environment. If it is not set, the Twitch page retains the manual Client ID field for local testing.
+
+## Important VOD access limitation
+
+The Twitch Helix Get Videos endpoint returns VOD metadata and the Twitch watch URL; it is not a general-purpose VOD file download API. VODRIFT imports Twitch VOD references, not video bytes. To edit an archive, obtain a local recording through Twitch's supported creator download/export options, then import that file into VODRIFT. The clipping engine processes local files.
+
+## Troubleshooting
+
+- Ensure the registered redirect URL matches exactly, including port 17563.
+- If the callback port is already in use, close the other app using it and retry.
+- If browser authorization succeeds but the app cannot connect, check local firewall/security software.
+- If the token expires, VODRIFT attempts to refresh it; if refresh fails, disconnect and reconnect.
+- If the Twitch page still asks for a Client ID, the installed build predates the shared-client configuration or the GitHub Actions secret was not configured when it was built.

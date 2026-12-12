@@ -1,0 +1,34 @@
+# Live stream recording with OBS
+
+VODRIFT is designed to process a recording of a livestream. Twitch's Helix API can list a broadcaster's archived VOD metadata, but it does not provide a general-purpose endpoint for downloading the media file. VODRIFT must not pretend that connecting Twitch alone makes the video available locally.
+
+## Recommended setup: record the stream locally in OBS
+
+This is the most reliable workflow for a streamer who controls their broadcast:
+
+1. Open OBS Studio and choose **Settings → Output → Recording**.
+2. Set a dedicated recording path, for example `Videos/VODRIFT-Streams`.
+3. Choose **MKV** as the recording format. MKV is more resilient if OBS or the PC crashes during a stream.
+4. Keep the recording quality appropriate for available disk space. Recording at the same quality as the stream is a sensible starting point.
+5. In OBS, enable **Automatically remux to MP4** only if the downstream workflow specifically requires MP4. VODRIFT supports MKV input, so remuxing is not required for local analysis.
+6. In VODRIFT, add that recording folder to **Settings → Watched folders**.
+7. Start streaming and recording in OBS. After OBS finalizes the recording, VODRIFT's folder watcher can discover and import it. The watcher requires the file's size and modification time to remain unchanged across two scans, so a growing recording is not opened for analysis.
+8. Select the imported recording in VOD Library and run highlight detection or the clip pipeline.
+
+## Why record locally?
+
+- It does not depend on Twitch retaining an archived VOD.
+- It avoids trying to download media through an API that only returns metadata.
+- The creator controls the source file and can preserve the original quality.
+- The local file remains available even if a platform replay expires or is unavailable.
+
+## Current limitations
+
+- Automatic watched-folder import waits for a recording to stabilize across two scans. The default scan interval is 60 seconds, so import can happen roughly one to two minutes after OBS stops writing.
+- Twitch connection currently discovers archived VOD metadata and links to the watch page; it does not download the VOD media.
+- TikTok LIVE replay acquisition is not implemented. Access depends on TikTok's supported creator tools and export options; VODRIFT should only import a replay file the creator can legitimately obtain.
+- VODRIFT does not yet control OBS or start/stop its recording automatically.
+
+## Next implementation milestone
+
+Add an OBS integration that can detect OBS availability, guide the user through a recording-folder setup, and offer a safe **Import completed stream** action. A later milestone can use OBS WebSocket to read stream/recording state and mark stream sessions automatically. The local recording remains the dependable source of truth.

@@ -1,19 +1,37 @@
-"""VODRIFT Studio desktop application — Phase 1."""
+"""VODRIFT Studio — Twitch VOD library and local clipping foundation."""
 from __future__ import annotations
-import sys
+import re, sys, webbrowser, threading
+from datetime import date, time, datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl, QThread, Signal, QObject
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QComboBox, QStackedWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView,
-    QFormLayout,
+    QFormLayout, QInputDialog, QCheckBox,
 )
-from app.config import load_settings, save_settings
+from app.config import APP_DIR, load_settings, save_settings
 from app.hardware import detect_hardware, recommended_profile
 from app.services.database import Database
+from app.services.jobs import JobQueue, JobError
+from app.services.job_worker import JobWorker
+from app.services.folder_watcher import FolderWatcher
+from app.services.job_handlers import daily_clip_pipeline_handler, manual_clip_render_handler
 from app.services.media import VIDEO_SUFFIXES, probe_duration
+from app.services.output_paths import unique_output_path
+from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
+from app.integrations.twitch.client import TwitchClient
+from app.integrations.tiktok.auth import (TikTokDesktopOAuth, TikTokOAuthError, save_app_credentials, load_app_credentials, load_token_bundle, clear_tokens as clear_tiktok_tokens)
+from app.engine.clipping import render_clip, ClipError, ffmpeg_available
+from app.engine.highlights import analyze_audio, HighlightError, save_highlights
+from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
+from app.publishing.exporter import export_approved_clips
+from app.publishing.runner import submit_due_approved, reconcile_publishing
+from app.editor.vertical import render_vertical_clip, EditError
+from app.pipeline import create_daily_clip_batch, PipelineError
+from app.services.updater import check_for_update, stage_windows_update, launch_staged_update, UpdateError, CURRENT_VERSION
 from app.ui.theme import APP_STYLE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,7 +39,6 @@ ROOT = Path(__file__).resolve().parent.parent
 def panel() -> QFrame:
     frame = QFrame()
     frame.setObjectName("panel")
-    frame.setFrameShape(QFrame.Shape.StyledPanel)
     return frame
 
 def heading(text: str) -> QLabel:
@@ -29,332 +46,1543 @@ def heading(text: str) -> QLabel:
     label.setObjectName("pageTitle")
     return label
 
+class JobSignals(QObject):
+    event = Signal(str, object)
+
+
+class FolderWatcherSignals(QObject):
+    scanned = Signal(object)
+    error = Signal(str)
+
+
+class HighlightWorker(QThread):
+    finished_analysis = Signal(object)
+    failed_analysis = Signal(str)
+
+    def __init__(self, source: Path):
+        super().__init__()
+        self.source = source
+
+    def run(self):
+        try:
+            results = analyze_audio(self.source, clip_seconds=30, max_results=12)
+            self.finished_analysis.emit(results)
+        except (HighlightError, OSError, ValueError) as exc:
+            self.failed_analysis.emit(str(exc))
+
+
+
+
+class ImportWorker(QThread):
+    progress_import = Signal(int, int, str)
+    finished_import = Signal(int, object)
+    failed_import = Signal(str)
+
+    def __init__(self, database_path: Path, paths: list[Path], folder: Path | None = None):
+        super().__init__()
+        self.database_path = Path(database_path)
+        self.paths = [Path(path) for path in paths]
+        self.folder = Path(folder) if folder is not None else None
+
+    def run(self):
+        try:
+            if self.folder is not None:
+                from app.services.importer import discover_videos
+                self.paths = discover_videos(self.folder, recursive=True)
+            database = Database(self.database_path)
+            imported = 0
+            errors = []
+            total = len(self.paths)
+            for index, path in enumerate(self.paths, 1):
+                try:
+                    database.add_vod(path.stem, path, probe_duration(path))
+                    imported += 1
+                except (OSError, ValueError) as exc:
+                    errors.append(f"{path.name}: {exc}")
+                self.progress_import.emit(index, total, path.name)
+            self.finished_import.emit(imported, errors)
+        except Exception as exc:
+            self.failed_import.emit(str(exc))
+
+
+class TwitchVodWorker(QThread):
+    finished_vods = Signal(object)
+    failed_vods = Signal(str)
+
+    def __init__(self, client_id: str):
+        super().__init__()
+        self.client_id = client_id
+
+    def run(self):
+        try:
+            client = TwitchClient(self.client_id)
+            self.finished_vods.emit(client.get_my_vods(limit=100))
+        except Exception as exc:
+            self.failed_vods.emit(str(exc))
+
+
+class PipelineWorker(QThread):
+    finished_pipeline = Signal(object)
+    failed_pipeline = Signal(str)
+
+    def __init__(self, source: Path, output: Path, queue: PublishingQueue,
+                 posting_day: date, timezone: str, first: time, second: time, use_speech: bool = False):
+        super().__init__()
+        self.source, self.output, self.queue = source, output, queue
+        self.posting_day, self.timezone = posting_day, timezone
+        self.first, self.second = first, second
+        self.use_speech = use_speech
+
+    def run(self):
+        try:
+            result = create_daily_clip_batch(
+                self.source, self.output, self.queue, self.posting_day,
+                self.timezone, first_post=self.first, second_post=self.second,
+                use_speech=self.use_speech,
+            )
+            self.finished_pipeline.emit(result)
+        except (PipelineError, OSError, ValueError) as exc:
+            self.failed_pipeline.emit(str(exc))
+
+
+class TikTokAuthWorker(QThread):
+    authorization_url = Signal(str)
+    connected = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, client_key: str, client_secret: str):
+        super().__init__()
+        self.client_key = client_key
+        self.client_secret = client_secret
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        flow = TikTokDesktopOAuth(self.client_key, "video.publish")
+        try:
+            url = flow.start()
+            self.authorization_url.emit(url)
+            tokens = flow.finish(self.client_secret, timeout=240,
+                                 cancel_event=self.cancel_event)
+            if not self.cancel_event.is_set():
+                self.connected.emit(tokens)
+        except Exception as exc:
+            flow.close()
+            if not self.cancel_event.is_set():
+                self.failed.emit(str(exc))
+
+
+class TikTokPublishWorker(QThread):
+    """Fetch creator settings or run one approval-gated publishing/reconciliation pass."""
+    creator_info_ready = Signal(object)
+    cycle_finished = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, queue: PublishingQueue, *, mode: str = "settings",
+                 privacy_level: str = ""):
+        super().__init__()
+        self.queue = queue
+        self.mode = mode
+        self.privacy_level = privacy_level
+
+    def run(self):
+        try:
+            from app.integrations.tiktok.client import TikTokClient
+            client = TikTokClient()
+            creator = client.creator_info()
+            self.creator_info_ready.emit(creator)
+            if self.mode == "cycle":
+                if self.privacy_level not in creator.get("privacy_level_options", []):
+                    raise ValueError("The selected TikTok privacy level is no longer available. Refresh creator settings.")
+                reconciled = reconcile_publishing(self.queue, client)
+                submitted = submit_due_approved(self.queue, client, self.privacy_level)
+                self.cycle_finished.emit({"reconciled": reconciled, "submitted": submitted})
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+
+class UpdateCheckWorker(QThread):
+    """Check the stable release feed without blocking the desktop UI."""
+    update_ready = Signal(object)
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            self.update_ready.emit(check_for_update())
+        except UpdateError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(f"Unexpected update-check error: {exc}")
+
+
+class UpdateStageWorker(QThread):
+    """Download and verify a confirmed update without freezing the UI."""
+    staged = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, update, parent=None):
+        super().__init__(parent)
+        self.update = update
+
+    def run(self):
+        try:
+            self.staged.emit(stage_windows_update(self.update))
+        except UpdateError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(f"Unexpected update-install error: {exc}")
+
+
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self):
         super().__init__()
         self.setWindowTitle("VODRIFT Studio")
-        self.setMinimumSize(980, 650)
+        self.setMinimumSize(1120, 720)
         icon = ROOT / "assets" / "icons" / "vodrift.svg"
         if icon.exists(): self.setWindowIcon(QIcon(str(icon)))
         self.db = Database()
+        self.job_queue = JobQueue(APP_DIR / 'jobs.sqlite3')
+        self.recovered_jobs = self.job_queue.recover_interrupted()
+        self.publish_queue = PublishingQueue(APP_DIR / 'publishing.sqlite3')
         self.settings = load_settings()
         self.hardware = detect_hardware()
-        self.profile = recommended_profile(self.hardware)
+        self.twitch_auth: TwitchAuth | None = None
+        self.twitch_vods: list[dict] = []
+        self.highlight_worker: HighlightWorker | None = None
+        self.twitch_vod_worker: TwitchVodWorker | None = None
+        self.import_worker: ImportWorker | None = None
+        self._close_after_import = False
+        self._close_after_twitch_fetch = False
+        self._close_after_tiktok_auth = False
+        self._close_after_jobs = False
+        self.pipeline_worker = None
+        self.tiktok_auth_worker: TikTokAuthWorker | None = None
+        self.tiktok_publish_worker: TikTokPublishWorker | None = None
+        self.update_worker: UpdateCheckWorker | None = None
+        self.update_stage_worker: UpdateStageWorker | None = None
+        self._close_after_publish_worker = False
+        self.job_signals = JobSignals(self)
+        self.job_signals.event.connect(self._on_job_event)
+        self.job_worker = JobWorker(
+            self.job_queue,
+            {
+                "daily_clip_pipeline": lambda job, context: daily_clip_pipeline_handler(
+                    job, context, self.db, self.publish_queue
+                ),
+                "manual_clip_render": lambda job, context: manual_clip_render_handler(
+                    job, context, self.db
+                ),
+            },
+            on_event=lambda event, payload: self.job_signals.event.emit(event, payload),
+        )
         self.stack = QStackedWidget()
-        self.nav_buttons: dict[str, QPushButton] = {}
+        self.nav_buttons: list[QPushButton] = []
         self._build_shell()
         self._build_pages()
+        self.refresh_job_table()
+        self.folder_watcher_signals = FolderWatcherSignals(self)
+        self.folder_watcher_signals.scanned.connect(self._on_watched_folders_scanned)
+        self.folder_watcher_signals.error.connect(self._on_watched_folder_error)
+        self.folder_watcher: FolderWatcher | None = None
+        self._configure_folder_watcher()
         self.setStyleSheet(APP_STYLE)
+        self.auth_timer = QTimer(self)
+        self.auth_timer.setInterval(500)
+        self.auth_timer.timeout.connect(self._poll_twitch_auth)
+        self.job_refresh_timer = QTimer(self)
+        self.job_refresh_timer.setInterval(1500)
+        self.shutdown_timer = QTimer(self)
+        self.shutdown_timer.setInterval(250)
+        self.shutdown_timer.timeout.connect(self._finish_close_when_jobs_stop)
+        self.job_refresh_timer.timeout.connect(self.refresh_job_table)
+        self.publish_timer = QTimer(self)
+        self.publish_timer.setInterval(60_000)
+        self.publish_timer.timeout.connect(self._tick_auto_publish)
+        if bool(self.settings.get("auto_publish_enabled", False)):
+            self.publish_timer.start()
         self.show_page(0)
+        self.job_worker.start()
+        self.job_refresh_timer.start()
 
-    def _build_shell(self) -> None:
-        root = QWidget()
-        root.setObjectName("root")
-        outer = QHBoxLayout(root)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        sidebar = QFrame()
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(220)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(17, 24, 17, 18)
-        brand = QLabel("VODRIFT")
-        brand.setObjectName("brand")
-        tagline = QLabel("YOUR STREAM. IN MOTION.")
-        tagline.setObjectName("tagline")
-        side.addWidget(brand)
-        side.addWidget(tagline)
-        side.addSpacing(30)
-        for index, (name, label) in enumerate([
-            ("Overview", "⌂   Overview"), ("VOD Library", "▤   VOD Library"),
-            ("Hardware", "◈   Hardware"), ("Settings", "⚙   Settings"),
-        ]):
-            button = QPushButton(label)
-            button.setObjectName("nav")
-            button.setCheckable(True)
+    def _build_shell(self):
+        root = QWidget(); root.setObjectName("root")
+        outer = QHBoxLayout(root); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
+        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(238)
+        side = QVBoxLayout(sidebar); side.setContentsMargins(17,24,17,18)
+        brand = QLabel(); brand.setObjectName("brand")
+        wordmark = ROOT / "assets" / "branding" / "vodrift-wordmark.svg"
+        if wordmark.exists(): brand.setPixmap(QIcon(str(wordmark)).pixmap(180, 45))
+        else: brand.setText("VODRIFT")
+        tagline = QLabel("YOUR STREAM. IN MOTION."); tagline.setObjectName("tagline")
+        side.addWidget(brand); side.addWidget(tagline); side.addSpacing(28)
+        nav_items = [("Overview","⌂   Overview"),("VOD Library","▤   VOD Library"),
+                     ("Twitch","◉   Twitch"),("Clip Studio","✂   Clip Studio"),
+                     ("Hardware","◈   Hardware"),("Publishing","◷   Publishing"),("Settings","⚙   Settings")]
+        for index, (name, label) in enumerate(nav_items):
+            button = QPushButton(label); button.setObjectName("nav"); button.setCheckable(True)
             button.clicked.connect(lambda checked=False, i=index: self.show_page(i))
-            self.nav_buttons[name] = button
-            side.addWidget(button)
+            self.nav_buttons.append(button); side.addWidget(button)
         side.addStretch(1)
-        foot = QLabel("PHASE 1  •  LOCAL STUDIO")
-        foot.setObjectName("muted")
-        side.addWidget(foot)
-        outer.addWidget(sidebar)
-        outer.addWidget(self.stack, 1)
+        foot = QLabel("LOCAL-FIRST CREATOR STUDIO"); foot.setObjectName("muted"); side.addWidget(foot)
+        outer.addWidget(sidebar); outer.addWidget(self.stack,1)
         self.setCentralWidget(root)
 
-    def _build_pages(self) -> None:
+    def _build_pages(self):
         self.stack.addWidget(self._overview_page())
         self.stack.addWidget(self._library_page())
+        self.stack.addWidget(self._twitch_page())
+        self.stack.addWidget(self._clips_page())
         self.stack.addWidget(self._hardware_page())
+        self.stack.addWidget(self._publishing_page())
         self.stack.addWidget(self._settings_page())
 
-    def show_page(self, index: int) -> None:
+    def show_page(self,index):
         self.stack.setCurrentIndex(index)
-        for i, button in enumerate(self.nav_buttons.values()):
-            button.setChecked(i == index)
-        if index == 0: self.refresh_overview()
-        if index == 1: self.refresh_library()
-        if index == 2: self.refresh_hardware()
+        for i, button in enumerate(self.nav_buttons): button.setChecked(i==index)
+        if index==0: self.refresh_overview()
+        elif index==1: self.refresh_library()
+        elif index==2: self.refresh_twitch_status()
+        elif index==4: self.refresh_hardware()
+        elif index==3: self.refresh_clip_library()
+        elif index==5: self.refresh_publish_queue()
 
-    def _page(self, title: str, subtitle: str = "") -> tuple[QWidget, QVBoxLayout]:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(30, 27, 30, 28)
-        layout.setSpacing(16)
+    def _page(self,title,subtitle=""):
+        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(36,30,36,30); layout.setSpacing(18)
         layout.addWidget(heading(title))
         if subtitle:
-            sub = QLabel(subtitle)
-            sub.setObjectName("muted")
-            layout.addWidget(sub)
-        return page, layout
+            sub=QLabel(subtitle); sub.setObjectName("muted"); sub.setWordWrap(True); layout.addWidget(sub)
+        return page,layout
 
-    def _overview_page(self) -> QWidget:
-        page, layout = self._page("Welcome back.", "Your creator workspace. Import a recording to get started.")
-        cards = QHBoxLayout()
-        self.stat_vods = self._stat_card("VODs in library", "0")
-        self.stat_profile = self._stat_card("Processing profile", self.settings.get("profile", "Auto"))
-        self.stat_gpu = self._stat_card("GPU detected", "Checking…")
-        for card in (self.stat_vods, self.stat_profile, self.stat_gpu): cards.addWidget(card)
-        layout.addLayout(cards)
-        hero = panel()
-        hero_layout = QVBoxLayout(hero)
-        hero_layout.setContentsMargins(22, 20, 22, 20)
-        hero_title = QLabel("Turn long streams into moments worth sharing.")
-        hero_title.setStyleSheet("font-size: 20px; font-weight: 700;")
-        hero_copy = QLabel("Your local VOD library is ready. Twitch importing, AI highlight detection and clip editing arrive in later milestones.")
-        hero_copy.setObjectName("muted")
-        hero_copy.setWordWrap(True)
-        import_button = QPushButton("＋  Import videos")
-        import_button.setObjectName("primary")
-        import_button.clicked.connect(self.import_videos)
-        browse_button = QPushButton("Open VOD library")
-        browse_button.clicked.connect(lambda: self.show_page(1))
-        actions = QHBoxLayout()
-        actions.addWidget(import_button)
-        actions.addWidget(browse_button)
-        actions.addStretch(1)
-        hero_layout.addWidget(hero_title)
-        hero_layout.addWidget(hero_copy)
-        hero_layout.addSpacing(8)
-        hero_layout.addLayout(actions)
-        layout.addWidget(hero)
-        recent = panel()
-        recent_layout = QVBoxLayout(recent)
-        recent_layout.setContentsMargins(18, 15, 18, 15)
-        recent_layout.addWidget(QLabel("Getting started"))
-        for line in ["01  Import local recordings into your library",
-                     "02  Review your hardware profile and output folder",
-                     "03  Keep original VOD files safe — VODRIFT only stores their paths and metadata"]:
-            item = QLabel(line)
-            item.setObjectName("muted")
-            recent_layout.addWidget(item)
-        layout.addWidget(recent)
-        layout.addStretch(1)
-        return page
-
-    def _stat_card(self, title: str, value: str) -> QFrame:
-        card = panel()
-        box = QVBoxLayout(card)
-        box.setContentsMargins(16, 14, 16, 14)
-        label = QLabel(title)
-        label.setObjectName("muted")
-        value_label = QLabel(value)
-        value_label.setStyleSheet("font-size: 21px; font-weight: 750; color: #d5aaff;")
-        box.addWidget(label)
-        box.addWidget(value_label)
-        card.value_label = value_label
+    def _stat_card(self,title,value):
+        card=panel(); box=QVBoxLayout(card); box.setContentsMargins(16,14,16,14)
+        label=QLabel(title); label.setObjectName("muted")
+        val=QLabel(value); val.setStyleSheet("font-size:21px;font-weight:750;color:#d5aaff;")
+        box.addWidget(label); box.addWidget(val); card.value_label=val
         return card
 
-    def _library_page(self) -> QWidget:
-        page, layout = self._page("VOD Library", "Manage your local stream recordings. Source files are never moved or deleted.")
-        tools = QHBoxLayout()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search titles or file paths…")
-        self.search.textChanged.connect(self.refresh_library)
-        add = QPushButton("＋  Import videos")
-        add.setObjectName("primary")
-        add.clicked.connect(self.import_videos)
-        remove = QPushButton("Remove from library")
-        remove.clicked.connect(self.remove_selected)
-        open_file = QPushButton("Open video")
-        open_file.clicked.connect(self.open_selected)
-        tools.addWidget(self.search, 1)
-        tools.addWidget(add)
-        tools.addWidget(open_file)
-        tools.addWidget(remove)
+    def _overview_page(self):
+        page,layout=self._page("Welcome back.","Your stream, your clips, your studio.")
+        cards=QHBoxLayout()
+        self.stat_vods=self._stat_card("VODs in library","0")
+        self.stat_profile=self._stat_card("Processing profile",self.settings.get("profile","Auto"))
+        self.stat_gpu=self._stat_card("GPU detected","Checking…")
+        self.stat_twitch=self._stat_card("Twitch","Not connected")
+        for card in (self.stat_vods,self.stat_profile,self.stat_gpu,self.stat_twitch): cards.addWidget(card)
+        layout.addLayout(cards)
+        hero=panel(); box=QVBoxLayout(hero); box.setContentsMargins(24,22,24,22)
+        title=QLabel("Find the moments. Make them move.")
+        title.setStyleSheet("font-size:23px;font-weight:800;color:#f5edff;")
+        copy=QLabel("Bring in Twitch archives or local recordings, then cut a clip without changing your original VOD.")
+        copy.setObjectName("muted"); copy.setWordWrap(True)
+        row=QHBoxLayout()
+        imp=QPushButton("＋  Import local videos"); imp.setObjectName("primary"); imp.clicked.connect(self.import_videos)
+        twitch=QPushButton("Connect Twitch"); twitch.clicked.connect(lambda:self.show_page(2))
+        clips=QPushButton("Open Clip Studio"); clips.clicked.connect(lambda:self.show_page(3))
+        row.addWidget(imp); row.addWidget(twitch); row.addWidget(clips); row.addStretch(1)
+        box.addWidget(title); box.addWidget(copy); box.addSpacing(8); box.addLayout(row)
+        layout.addWidget(hero)
+        note=QLabel("Twitch connection uses OAuth with PKCE. VOD discovery imports Twitch metadata; Twitch does not provide a general VOD-download endpoint through Helix, so video files must be available locally before clipping.")
+        note.setObjectName("muted"); note.setWordWrap(True); layout.addWidget(note)
+        jobs_panel = panel()
+        jobs_box = QVBoxLayout(jobs_panel)
+        jobs_box.setContentsMargins(16, 14, 16, 14)
+        jobs_title = QLabel("Background jobs")
+        jobs_title.setStyleSheet("font-size:16px;font-weight:750;color:#f5edff;")
+        jobs_box.addWidget(jobs_title)
+        self.job_table = QTableWidget(0, 5)
+        self.job_table.setHorizontalHeaderLabels(["ID", "Task", "Status", "Progress", "Details"])
+        self.job_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.job_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        for col in (0, 2, 3): self.job_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.job_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.job_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.job_table.setMaximumHeight(190)
+        jobs_box.addWidget(self.job_table)
+        job_actions = QHBoxLayout()
+        pause_job = QPushButton("Pause queued"); pause_job.clicked.connect(self.pause_selected_job)
+        resume_job = QPushButton("Resume"); resume_job.clicked.connect(self.resume_selected_job)
+        cancel_job = QPushButton("Cancel"); cancel_job.clicked.connect(self.cancel_selected_job)
+        retry_job = QPushButton("Retry failed"); retry_job.clicked.connect(self.retry_selected_job)
+        refresh_jobs = QPushButton("Refresh"); refresh_jobs.clicked.connect(self.refresh_job_table)
+        for button in (pause_job, resume_job, cancel_job, retry_job, refresh_jobs): job_actions.addWidget(button)
+        job_actions.addStretch(1)
+        jobs_box.addLayout(job_actions)
+        self.job_status = QLabel("Jobs run locally. Running renders finish or recover after restart.")
+        self.job_status.setObjectName("muted")
+        jobs_box.addWidget(self.job_status)
+        layout.addWidget(jobs_panel)
+        self.refresh_job_table()
+        layout.addStretch(1)
+        return page
+
+    def _library_page(self):
+        page,layout=self._page("VOD Library","Local recordings and saved Twitch VOD references in one place.")
+        tools=QHBoxLayout()
+        self.search=QLineEdit(); self.search.setPlaceholderText("Search titles or file paths…"); self.search.textChanged.connect(self.refresh_library)
+        self.import_button=QPushButton("＋ Import videos"); self.import_button.setObjectName("primary"); self.import_button.clicked.connect(self.import_videos)
+        self.import_folder_button=QPushButton("Import folder"); self.import_folder_button.clicked.connect(self.import_folder)
+        add=self.import_button; add_folder=self.import_folder_button
+        history=QPushButton("Processing history"); history.clicked.connect(self.show_processing_history)
+        open_btn=QPushButton("Open"); open_btn.clicked.connect(self.open_selected)
+        self.clip_action_button=QPushButton("Create clip"); self.clip_action_button.clicked.connect(self.create_clip_from_selection)
+        self.vertical_action_button=QPushButton("Create vertical TikTok clip"); self.vertical_action_button.clicked.connect(self.create_vertical_clip_from_selection)
+        clip=self.clip_action_button; vertical=self.vertical_action_button
+        analyze=QPushButton("Find highlights"); analyze.clicked.connect(self.analyze_selected_vod)
+        batch=QPushButton("Auto-create 2 daily clips"); batch.clicked.connect(self.create_daily_batch_selected)
+        remove=QPushButton("Remove entry"); remove.clicked.connect(self.remove_selected)
+        for w in (self.search,add,add_folder,history,open_btn,clip,vertical,analyze,batch,remove): tools.addWidget(w,1 if w is self.search else 0)
         layout.addLayout(tools)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Title", "Duration", "File size", "Location"])
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table=QTableWidget(0,5); self.table.setHorizontalHeaderLabels(["Title","Source","Duration","Size","Location"])
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 1)
-        self.library_status = QLabel("")
-        self.library_status.setObjectName("muted")
-        layout.addWidget(self.library_status)
-        self.refresh_library()
-        return page
+        for col in range(4): self.table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(4,QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table,1)
+        self.library_status=QLabel(""); self.library_status.setObjectName("muted"); layout.addWidget(self.library_status)
+        self.refresh_library(); return page
 
-    def _hardware_page(self) -> QWidget:
-        page, layout = self._page("Hardware", "VODRIFT adapts its workload to the PC it is running on.")
-        self.hardware_panel = panel()
-        self.hardware_layout = QFormLayout(self.hardware_panel)
-        self.hardware_layout.setContentsMargins(20, 20, 20, 20)
-        layout.addWidget(self.hardware_panel)
-        refresh = QPushButton("Refresh hardware detection")
-        refresh.clicked.connect(self.refresh_hardware)
-        layout.addWidget(refresh, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addStretch(1)
-        self.refresh_hardware()
-        return page
+    def _twitch_page(self):
+        page,layout=self._page("Twitch","Connect your broadcaster account and discover your archived VODs.")
+        card=panel(); form=QFormLayout(card); form.setContentsMargins(18,16,18,16)
+        self.twitch_client_id=QLineEdit(self.settings.get("twitch_client_id",""))
+        self.twitch_client_id.setPlaceholderText("Twitch Developer Client ID")
+        self.twitch_client_id_label=QLabel("Client ID")
+        self.twitch_client_id_preconfigured=bool(self.twitch_client_id.text().strip())
+        self.twitch_client_id.setVisible(not self.twitch_client_id_preconfigured)
+        self.twitch_client_id_label.setVisible(not self.twitch_client_id_preconfigured)
+        form.addRow(self.twitch_client_id_label,self.twitch_client_id)
+        actions=QHBoxLayout()
+        self.twitch_connect=QPushButton("Connect Twitch"); self.twitch_connect.setObjectName("primary"); self.twitch_connect.clicked.connect(self.connect_twitch)
+        self.twitch_disconnect=QPushButton("Disconnect"); self.twitch_disconnect.clicked.connect(self.disconnect_twitch)
+        self.twitch_refresh=QPushButton("Refresh VODs"); self.twitch_refresh.clicked.connect(self.fetch_twitch_vods)
+        actions.addWidget(self.twitch_connect); actions.addWidget(self.twitch_disconnect); actions.addWidget(self.twitch_refresh); actions.addStretch(1)
+        layout.addWidget(card); layout.addLayout(actions)
+        self.twitch_status=QLabel("Not connected"); self.twitch_status.setObjectName("muted"); layout.addWidget(self.twitch_status)
+        self.twitch_table=QTableWidget(0,4); self.twitch_table.setHorizontalHeaderLabels(["Title","Created","Duration","Views"])
+        self.twitch_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.twitch_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.twitch_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        for col in (1,2,3): self.twitch_table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self.twitch_table,1)
+        bottom=QHBoxLayout()
+        add=QPushButton("Add selected VODs to library"); add.setObjectName("primary"); add.clicked.connect(self.add_selected_twitch_vods)
+        open_btn=QPushButton("Open selected on Twitch"); open_btn.clicked.connect(self.open_selected_twitch)
+        bottom.addWidget(add); bottom.addWidget(open_btn); bottom.addStretch(1); layout.addLayout(bottom)
+        hint_text=("VODRIFT is preconfigured for Twitch. Choose Connect Twitch and authorize your own account in the browser." if self.twitch_client_id_preconfigured else "Development setup: create a Twitch Developer app as a Public client, add http://localhost:17563 as its OAuth redirect URL, then paste its Client ID above. VODRIFT uses PKCE and your operating system credential store.")
+        hint=QLabel(hint_text)
+        hint.setObjectName("muted"); hint.setWordWrap(True); layout.addWidget(hint)
+        self.refresh_twitch_status(); return page
 
-    def _settings_page(self) -> QWidget:
-        page, layout = self._page("Settings", "Choose how VODRIFT behaves on this computer.")
-        card = panel()
-        form = QFormLayout(card)
-        form.setContentsMargins(20, 20, 20, 20)
-        self.profile_combo = QComboBox()
-        self.profile_combo.addItems(["Auto", "Lite", "Balanced", "Performance"])
-        self.profile_combo.setCurrentText(self.settings.get("profile", "Auto"))
-        self.output_edit = QLineEdit(self.settings.get("output_directory", ""))
-        choose = QPushButton("Browse…")
-        choose.clicked.connect(self.choose_output)
-        output_row = QHBoxLayout()
-        output_row.addWidget(self.output_edit, 1)
-        output_row.addWidget(choose)
-        output_widget = QWidget()
-        output_widget.setLayout(output_row)
-        form.addRow("Processing profile", self.profile_combo)
-        form.addRow("Clip output folder", output_widget)
-        save = QPushButton("Save settings")
-        save.setObjectName("primary")
-        save.clicked.connect(self.save_preferences)
+    def _clips_page(self):
+        page,layout=self._page("Clip Studio","Create a trimmed MP4 from any local VOD. Original recordings are never changed.")
+        card=panel(); box=QVBoxLayout(card); box.setContentsMargins(20,18,20,18)
+        info=QLabel("Select a local VOD in the library and choose Create clip. Set the start time and duration to render a new MP4.")
+        info.setWordWrap(True); info.setObjectName("muted")
+        self.ffmpeg_label=QLabel("FFmpeg available" if ffmpeg_available() else "FFmpeg not found — install it and add it to PATH.")
+        self.ffmpeg_label.setStyleSheet("color:#c99cff;font-weight:700;")
+        btn=QPushButton("Go to VOD Library"); btn.clicked.connect(lambda:self.show_page(1))
+        box.addWidget(info); box.addWidget(self.ffmpeg_label); box.addWidget(btn,alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(card)
-        layout.addWidget(save, alignment=Qt.AlignmentFlag.AlignLeft)
-        note = QLabel("Lite uses conservative CPU-first settings. Balanced is the default. Performance is intended for PCs with more memory and a supported GPU.")
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        layout.addStretch(1)
+        self.clip_table=QTableWidget(0,3); self.clip_table.setHorizontalHeaderLabels(["Recent clip","Size","Location"])
+        self.clip_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
+        self.clip_table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
+        self.clip_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.clip_table,1); self.refresh_clip_library()
         return page
 
-    def refresh_overview(self) -> None:
-        self.stat_vods.value_label.setText(str(len(self.db.list_vods())))
-        self.stat_profile.value_label.setText(self.settings.get("profile", "Auto"))
-        self.stat_gpu.value_label.setText("Yes" if self.hardware.get("gpu") else "Not detected")
+    def _publishing_page(self):
+        page,layout=self._page("Publishing","Prepare and approve clips here, then upload the exported MP4s to TikTok. API publishing is optional.")
+        account=panel(); account_layout=QVBoxLayout(account); account_layout.setContentsMargins(18,16,18,16)
+        self.tiktok_account_status=QLabel(
+            "No TikTok connection needed. Export approved clips and upload them manually in TikTok.")
+        self.tiktok_account_status.setObjectName("muted")
+        account_layout.addWidget(self.tiktok_account_status)
+        self.tiktok_advanced_toggle=QCheckBox("Show optional TikTok API connection (advanced)")
+        account_layout.addWidget(self.tiktok_advanced_toggle)
+        self.tiktok_api_panel=QWidget()
+        api_form=QFormLayout(self.tiktok_api_panel)
+        saved_key,saved_secret=load_app_credentials()
+        self.tiktok_client_key=QLineEdit(saved_key or "")
+        self.tiktok_client_key.setPlaceholderText("VODRIFT app Client Key")
+        self.tiktok_client_secret=QLineEdit()
+        self.tiktok_client_secret.setEchoMode(QLineEdit.EchoMode.Password)
+        self.tiktok_client_secret.setPlaceholderText("VODRIFT app Client Secret")
+        api_form.addRow("API Client Key",self.tiktok_client_key)
+        api_form.addRow("API Client Secret",self.tiktok_client_secret)
+        account_actions=QHBoxLayout()
+        self.tiktok_connect_button=QPushButton("Connect TikTok API"); self.tiktok_connect_button.setObjectName("primary")
+        self.tiktok_connect_button.clicked.connect(self.connect_tiktok)
+        self.tiktok_disconnect_button=QPushButton("Disconnect API")
+        self.tiktok_disconnect_button.clicked.connect(self.disconnect_tiktok)
+        account_actions.addWidget(self.tiktok_connect_button); account_actions.addWidget(self.tiktok_disconnect_button)
+        account_actions.addStretch(1)
+        api_form.addRow(account_actions)
+        account_layout.addWidget(self.tiktok_api_panel)
+        self.tiktok_api_panel.setVisible(False)
+        self.tiktok_advanced_toggle.toggled.connect(self.tiktok_api_panel.setVisible)
+        layout.addWidget(account)
+        self.refresh_tiktok_status()
+        schedule=panel(); form=QFormLayout(schedule); form.setContentsMargins(18,16,18,16)
+        self.post_timezone=QLineEdit(self.settings.get("posting_timezone","UTC"))
+        self.post_first=QLineEdit(self.settings.get("posting_time_1","12:00"))
+        self.post_second=QLineEdit(self.settings.get("posting_time_2","18:00"))
+        form.addRow("Timezone (IANA)",self.post_timezone)
+        form.addRow("First daily post (HH:MM)",self.post_first)
+        form.addRow("Second daily post (HH:MM)",self.post_second)
+        layout.addWidget(schedule)
+        actions=QHBoxLayout()
+        add=QPushButton("＋ Queue two vertical clips"); add.setObjectName("primary"); add.clicked.connect(self.queue_two_clips)
+        approve=QPushButton("Approve selected"); approve.clicked.connect(self.approve_queue_item)
+        reject=QPushButton("Reject selected"); reject.clicked.connect(self.reject_queue_item)
+        refresh=QPushButton("Refresh"); refresh.clicked.connect(self.refresh_publish_queue)
+        export_btn=QPushButton("Export approved clips for TikTok"); export_btn.clicked.connect(self.export_approved_clips)
+        for button in (add,approve,reject,refresh,export_btn): actions.addWidget(button)
+        actions.addStretch(1); layout.addLayout(actions)
+        self.publish_table=QTableWidget(0,5)
+        self.publish_table.setHorizontalHeaderLabels(["Status","Scheduled","Video","Caption","Queue ID"])
+        self.publish_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.publish_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        for col in (0,1,4): self.publish_table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.ResizeToContents)
+        for col in (2,3): self.publish_table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.publish_table,1)
+        self.publish_status=QLabel("Clips remain pending approval until you approve them."); self.publish_status.setObjectName("muted")
+        layout.addWidget(self.publish_status)
+        self.tiktok_api_controls=QWidget()
+        api_controls_form=QFormLayout(self.tiktok_api_controls)
+        privacy_row=QHBoxLayout()
+        self.tiktok_privacy_level=QComboBox()
+        saved_privacy=self.settings.get("tiktok_privacy_level", "")
+        self.tiktok_privacy_level.addItem(saved_privacy or "Load creator settings first", saved_privacy or "")
+        self.tiktok_privacy_level.currentIndexChanged.connect(self._save_tiktok_privacy)
+        load_creator=QPushButton("Load creator settings")
+        load_creator.clicked.connect(self.refresh_tiktok_creator_info)
+        privacy_row.addWidget(self.tiktok_privacy_level,1); privacy_row.addWidget(load_creator)
+        privacy_wrapper=QWidget(); privacy_wrapper.setLayout(privacy_row)
+        api_controls_form.addRow("TikTok privacy",privacy_wrapper)
+        self.auto_publish_checkbox=QCheckBox("Automatically submit approved clips at their scheduled time (app must stay open)")
+        self.auto_publish_checkbox.setChecked(bool(self.settings.get("auto_publish_enabled",False)))
+        self.auto_publish_checkbox.toggled.connect(self._auto_publish_toggled)
+        api_controls_form.addRow("Automatic API posting",self.auto_publish_checkbox)
+        self.publish_scheduler_status=QLabel("Automatic API posting is off.")
+        self.publish_scheduler_status.setObjectName("muted")
+        api_controls_form.addRow("Scheduler status",self.publish_scheduler_status)
+        self.tiktok_api_controls.setVisible(False)
+        self.tiktok_advanced_toggle.toggled.connect(self.tiktok_api_controls.setVisible)
+        layout.addWidget(self.tiktok_api_controls)
+        hint=QLabel("No TikTok developer account is needed to use VODRIFT: render and approve your clips, then upload the MP4s manually in TikTok. The API connection and automatic submission below are optional advanced features that require a VODRIFT-approved developer app and video.publish access; ordinary streamers should leave them disconnected.")
+        hint.setObjectName("muted"); hint.setWordWrap(True); layout.addWidget(hint)
+        self.refresh_publish_queue()
+        self.auto_publish_checkbox.setEnabled(bool(load_token_bundle().get("refresh_token")))
+        if self.auto_publish_checkbox.isChecked() and not load_token_bundle().get("refresh_token"):
+            self.auto_publish_checkbox.setChecked(False)
+        return page
 
-    def refresh_library(self, *_args) -> None:
-        if not hasattr(self, "table"): return
-        rows = self.db.list_vods(self.search.text() if hasattr(self, "search") else "")
-        self.table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            values = [row["title"], self._duration(row.get("duration_seconds")),
-                      self._size(row.get("file_size")), row["file_path"]]
-            for column, value in enumerate(values):
-                cell = QTableWidgetItem(str(value))
-                if column == 0: cell.setData(Qt.ItemDataRole.UserRole, row["id"])
-                self.table.setItem(row_index, column, cell)
-        self.library_status.setText(f"{len(rows)} recording(s) in your library")
+    def _save_tiktok_privacy(self, _index=None):
+        if not hasattr(self, "tiktok_privacy_level"):
+            return
+        value = self.tiktok_privacy_level.currentData() or ""
+        self.settings["tiktok_privacy_level"] = value
+        save_settings(self.settings)
+
+    def refresh_tiktok_creator_info(self):
+        if self.tiktok_publish_worker and self.tiktok_publish_worker.isRunning():
+            self.publish_scheduler_status.setText("TikTok is already checking creator settings or processing a scheduled post.")
+            return
+        if not load_token_bundle().get("refresh_token"):
+            QMessageBox.information(self, "Connect TikTok", "Connect your TikTok account before loading creator settings.")
+            return
+        self.publish_scheduler_status.setText("Loading privacy options from TikTok…")
+        self.tiktok_publish_worker = TikTokPublishWorker(self.publish_queue, mode="settings")
+        self.tiktok_publish_worker.creator_info_ready.connect(self._tiktok_creator_info_ready)
+        self.tiktok_publish_worker.failed.connect(self._tiktok_publish_failed)
+        self.tiktok_publish_worker.start()
+
+    def _tiktok_creator_info_ready(self, creator):
+        if not hasattr(self, "tiktok_privacy_level"):
+            return
+        options = creator.get("privacy_level_options", [])
+        saved = self.settings.get("tiktok_privacy_level", "")
+        self.tiktok_privacy_level.blockSignals(True)
+        self.tiktok_privacy_level.clear()
+        for option in options:
+            self.tiktok_privacy_level.addItem(str(option), str(option))
+        if options:
+            index = self.tiktok_privacy_level.findData(saved)
+            if index >= 0:
+                self.tiktok_privacy_level.setCurrentIndex(index)
+                self._save_tiktok_privacy()
+                self.publish_scheduler_status.setText("TikTok creator settings loaded. Automatic submission remains " + ("enabled." if self.auto_publish_checkbox.isChecked() else "off."))
+            else:
+                self.tiktok_privacy_level.setCurrentIndex(-1)
+                self.settings["tiktok_privacy_level"] = ""
+                save_settings(self.settings)
+                if self.auto_publish_checkbox.isChecked():
+                    self.auto_publish_checkbox.setChecked(False)
+                self.publish_scheduler_status.setText("Choose a privacy level for this TikTok account before enabling automatic submission.")
+        else:
+            self.tiktok_privacy_level.addItem("No privacy options returned", "")
+            if self.auto_publish_checkbox.isChecked():
+                self.auto_publish_checkbox.setChecked(False)
+            self.publish_scheduler_status.setText("TikTok did not return any available privacy levels.")
+        self.tiktok_privacy_level.blockSignals(False)
+        self.auto_publish_checkbox.setEnabled(bool(load_token_bundle().get("refresh_token")) and bool(options))
+
+    def _auto_publish_toggled(self, enabled: bool):
+        if enabled and (not load_token_bundle().get("refresh_token") or not self.tiktok_privacy_level.currentData()):
+            self.auto_publish_checkbox.blockSignals(True)
+            self.auto_publish_checkbox.setChecked(False)
+            self.auto_publish_checkbox.blockSignals(False)
+            QMessageBox.information(self, "Set up scheduled publishing", "Connect TikTok and load creator settings before enabling automatic submission.")
+            return
+        self.settings["auto_publish_enabled"] = bool(enabled)
+        save_settings(self.settings)
+        if enabled:
+            self.publish_scheduler_status.setText("Automatic submission is enabled. Only due clips you explicitly approved can be sent.")
+            self.publish_timer.start()
+            self._tick_auto_publish()
+        else:
+            if getattr(self, "publish_timer", None):
+                self.publish_timer.stop()
+            self.publish_scheduler_status.setText("Automatic publishing is off. Approved clips remain queued.")
+
+    def _tick_auto_publish(self):
+        if not hasattr(self, "auto_publish_checkbox") or not self.auto_publish_checkbox.isChecked():
+            return
+        privacy = self.tiktok_privacy_level.currentData()
+        if not privacy or not load_token_bundle().get("refresh_token"):
+            self.publish_scheduler_status.setText("Scheduler paused: connect TikTok and select a valid privacy level.")
+            return
+        if self.tiktok_publish_worker and self.tiktok_publish_worker.isRunning():
+            return
+        self.tiktok_publish_worker = TikTokPublishWorker(self.publish_queue, mode="cycle", privacy_level=str(privacy))
+        self.tiktok_publish_worker.creator_info_ready.connect(self._tiktok_creator_info_ready)
+        self.tiktok_publish_worker.cycle_finished.connect(self._tiktok_publish_cycle_finished)
+        self.tiktok_publish_worker.failed.connect(self._tiktok_publish_failed)
+        self.tiktok_publish_worker.start()
+
+    def _tiktok_publish_cycle_finished(self, result):
+        submitted = result.get("submitted", [])
+        reconciled = result.get("reconciled", [])
+        self.refresh_publish_queue()
+        self.publish_scheduler_status.setText(
+            f"Scheduler checked TikTok: {len(submitted)} post(s) submitted; "
+            f"{len(reconciled)} publishing status(es) checked. Next check in about one minute."
+        )
+
+    def _tiktok_publish_failed(self, message):
+        self.publish_scheduler_status.setText("Scheduled publishing needs attention: " + message)
+        self.refresh_publish_queue()
+
+    def refresh_tiktok_status(self):
+        if not hasattr(self, "tiktok_account_status"):
+            return
+        bundle = load_token_bundle()
+        connected = bool(bundle.get("access_token") and bundle.get("refresh_token"))
+        self.tiktok_account_status.setText(
+            "Optional TikTok API is connected. Manual clip export remains available."
+            if connected else "No TikTok connection needed. Export approved clips and upload them manually in TikTok."
+        )
+        self.tiktok_disconnect_button.setEnabled(connected)
+        if hasattr(self, "auto_publish_checkbox"):
+            self.auto_publish_checkbox.setEnabled(connected and bool(self.tiktok_privacy_level.currentData()))
+            if not connected and self.auto_publish_checkbox.isChecked():
+                self.auto_publish_checkbox.setChecked(False)
+        if self.tiktok_auth_worker and self.tiktok_auth_worker.isRunning():
+            self.tiktok_connect_button.setEnabled(False)
+        else:
+            self.tiktok_connect_button.setEnabled(True)
+
+    def connect_tiktok(self):
+        client_key = self.tiktok_client_key.text().strip()
+        client_secret = self.tiktok_client_secret.text().strip()
+        if not client_key or not client_secret:
+            QMessageBox.information(self, "TikTok developer credentials",
+                                    "Enter both the Client Key and Client Secret from your TikTok Developer app.")
+            return
+        try:
+            save_app_credentials(client_key, client_secret)
+        except (TikTokOAuthError, OSError) as exc:
+            QMessageBox.warning(self, "Could not save TikTok credentials", str(exc))
+            return
+        if self.tiktok_auth_worker and self.tiktok_auth_worker.isRunning():
+            return
+        self.tiktok_connect_button.setEnabled(False)
+        self.tiktok_account_status.setText("Starting secure TikTok authorization…")
+        self.tiktok_auth_worker = TikTokAuthWorker(client_key, client_secret)
+        self.tiktok_auth_worker.authorization_url.connect(self._open_tiktok_authorization)
+        self.tiktok_auth_worker.connected.connect(self._tiktok_connected)
+        self.tiktok_auth_worker.failed.connect(self._tiktok_auth_failed)
+        self.tiktok_auth_worker.finished.connect(self.refresh_tiktok_status)
+        self.tiktok_auth_worker.start()
+
+    def _open_tiktok_authorization(self, url):
+        self.tiktok_account_status.setText("Waiting for TikTok authorization in your browser…")
+        QDesktopServices.openUrl(QUrl(url))
+
+    def _tiktok_connected(self, tokens):
+        self.tiktok_client_secret.clear()
+        self.refresh_tiktok_status()
+        QMessageBox.information(self, "TikTok connected",
+                                "Your TikTok account is connected securely. VODRIFT will still require approval for every post.")
+
+    def _tiktok_auth_failed(self, message):
+        self.refresh_tiktok_status()
+        QMessageBox.warning(self, "TikTok connection failed", message)
+
+    def disconnect_tiktok(self):
+        clear_tiktok_tokens()
+        self.refresh_tiktok_status()
+        self.publish_status.setText("TikTok disconnected. Queued clips and approval states were not changed.")
+
+    def refresh_publish_queue(self):
+        if not hasattr(self,"publish_table"): return
+        rows=self.publish_queue.list_items()
+        self.publish_table.setRowCount(len(rows))
+        for index,item in enumerate(rows):
+            values=[item["status"],item.get("scheduled_at") or "Not scheduled",
+                    Path(item["video_path"]).name,item.get("caption",""),str(item["id"])]
+            for column,value in enumerate(values):
+                cell=QTableWidgetItem(str(value))
+                if column==0: cell.setData(Qt.ItemDataRole.UserRole,item["id"])
+                self.publish_table.setItem(index,column,cell)
+        pending=sum(1 for item in rows if item["status"]=="pending_approval")
+        self.publish_status.setText(f"{len(rows)} queued clip(s) · {pending} awaiting your approval.")
+
+    def _selected_queue_id(self):
+        if not hasattr(self,"publish_table"): return None
+        selected=self.publish_table.selectionModel().selectedRows()
+        if not selected: return None
+        cell=self.publish_table.item(selected[0].row(),0)
+        return int(cell.data(Qt.ItemDataRole.UserRole)) if cell else None
+
+    def queue_two_clips(self):
+        paths,_=QFileDialog.getOpenFileNames(self,"Choose two rendered vertical clips",
+            self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")),
+            "MP4 videos (*.mp4)")
+        if len(paths)!=2:
+            QMessageBox.information(self,"Choose two clips","Select exactly two rendered vertical MP4 clips to fill today's two posting slots.")
+            return
+        try:
+            first=time.fromisoformat(self.post_first.text().strip())
+            second=time.fromisoformat(self.post_second.text().strip())
+            timezone=self.post_timezone.text().strip()
+            posting_day=datetime.now(ZoneInfo(timezone)).date()
+            ids=schedule_two_daily(self.publish_queue,[Path(path) for path in paths],
+                                   posting_day,timezone,first,second)
+            self.settings["posting_timezone"]=timezone
+            self.settings["posting_time_1"]=first.strftime("%H:%M")
+            self.settings["posting_time_2"]=second.strftime("%H:%M")
+            save_settings(self.settings)
+            self.refresh_publish_queue()
+            QMessageBox.information(self,"Clips queued",
+                f"Added two clips to today's schedule. Both are pending your approval.\nQueue IDs: {ids[0]}, {ids[1]}")
+        except (ValueError,QueueError) as exc:
+            QMessageBox.warning(self,"Could not schedule clips",str(exc))
+
+    def export_approved_clips(self):
+        destination = QFileDialog.getExistingDirectory(
+            self, "Choose TikTok-ready export folder",
+            str(Path(self.settings.get("output_directory", str(Path.home()/"Videos"/"VODRIFT"))) / "TikTok Uploads"))
+        if not destination:
+            return
+        try:
+            exported = export_approved_clips(self.publish_queue, Path(destination))
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(destination).resolve())))
+            QMessageBox.information(
+                self, "Clips ready for TikTok",
+                f"Exported {len(exported)} approved clip(s) to:\\n{destination}\\n\\n"
+                "The original videos are unchanged. Open TikTok and upload these MP4 files manually.")
+        except (QueueError, OSError) as exc:
+            QMessageBox.warning(self, "Could not export clips", str(exc))
+
+    def approve_queue_item(self):
+        item_id=self._selected_queue_id()
+        if item_id is None:
+            QMessageBox.information(self,"Select a clip","Choose a queue item first."); return
+        try:
+            self.publish_queue.approve(item_id)
+            self.refresh_publish_queue()
+        except QueueError as exc: QMessageBox.warning(self,"Approval failed",str(exc))
+
+    def reject_queue_item(self):
+        item_id=self._selected_queue_id()
+        if item_id is None:
+            QMessageBox.information(self,"Select a clip","Choose a queue item first."); return
+        try:
+            self.publish_queue.reject(item_id)
+            self.refresh_publish_queue()
+        except QueueError as exc: QMessageBox.warning(self,"Could not reject clip",str(exc))
+
+    def _hardware_page(self):
+        page,layout=self._page("Hardware","Hardware-aware defaults keep VODRIFT usable on modest PCs.")
+        self.hardware_panel=panel(); self.hardware_layout=QFormLayout(self.hardware_panel); self.hardware_layout.setContentsMargins(20,20,20,20)
+        layout.addWidget(self.hardware_panel)
+        refresh=QPushButton("Refresh hardware detection"); refresh.clicked.connect(self.refresh_hardware)
+        layout.addWidget(refresh,alignment=Qt.AlignmentFlag.AlignLeft); layout.addStretch(1)
+        self.refresh_hardware(); return page
+
+    def _settings_page(self):
+        page,layout=self._page("Settings","Set your processing profile and clip destination.")
+        card=panel(); form=QFormLayout(card); form.setContentsMargins(20,20,20,20)
+        self.profile_combo=QComboBox(); self.profile_combo.addItems(["Auto","Lite","Balanced","Performance"])
+        self.profile_combo.setCurrentText(self.settings.get("profile","Auto"))
+        self.output_edit=QLineEdit(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        choose=QPushButton("Browse…"); choose.clicked.connect(self.choose_output)
+        row=QHBoxLayout(); row.addWidget(self.output_edit,1); row.addWidget(choose)
+        wrapper=QWidget(); wrapper.setLayout(row)
+        form.addRow("Processing profile",self.profile_combo); form.addRow("Clip output folder",wrapper)
+        self.watch_folders_checkbox=QCheckBox("Automatically monitor recording folders")
+        self.watch_folders_checkbox.setChecked(bool(self.settings.get("watch_folders_enabled",False)))
+        self.watch_folders_edit=QLineEdit("; ".join(self.settings.get("watched_folders",[])))
+        self.watch_folders_edit.setPlaceholderText("Folder paths separated by semicolons")
+        watch_row=QHBoxLayout(); watch_row.addWidget(self.watch_folders_edit,1)
+        browse_watch=QPushButton("Add folder…"); browse_watch.clicked.connect(self.choose_watched_folder)
+        watch_row.addWidget(browse_watch)
+        watch_wrapper=QWidget(); watch_wrapper.setLayout(watch_row)
+        form.addRow("Watched folders",watch_wrapper)
+        form.addRow("Folder monitoring",self.watch_folders_checkbox)
+        self.watch_status=QLabel("Folder monitoring is disabled."); self.watch_status.setObjectName("muted")
+        form.addRow("Watcher status",self.watch_status)
+        save=QPushButton("Save settings"); save.setObjectName("primary"); save.clicked.connect(self.save_preferences)
+        layout.addWidget(card); layout.addWidget(save,alignment=Qt.AlignmentFlag.AlignLeft)
+        update_row=QHBoxLayout()
+        self.update_button=QPushButton("Check for updates")
+        self.update_button.clicked.connect(self.check_for_updates)
+        update_row.addWidget(self.update_button)
+        self.update_status=QLabel(f"Installed version: {CURRENT_VERSION}")
+        self.update_status.setObjectName("muted")
+        update_row.addWidget(self.update_status,1)
+        layout.addLayout(update_row)
+        self.visual_ai_checkbox=QCheckBox("Analyze visual activity to improve highlight ranking (local, lightweight)")
+        self.visual_ai_checkbox.setChecked(bool(self.settings.get("use_visual_analysis",True)))
+        form.addRow("Visual intelligence",self.visual_ai_checkbox)
+        self.speech_ai_checkbox=QCheckBox("Use optional Whisper speech cues in automatic clip selection")
+        self.speech_ai_checkbox.setChecked(bool(self.settings.get("use_speech_ai",False)))
+        form.addRow("Speech intelligence",self.speech_ai_checkbox)
+        self.scene_ai_checkbox=QCheckBox("Use optional PySceneDetect scene transitions in highlight ranking")
+        self.scene_ai_checkbox.setChecked(bool(self.settings.get("use_scene_detection",False)))
+        form.addRow("Scene intelligence",self.scene_ai_checkbox)
+        tip=QLabel("Visual intelligence samples small grayscale frames locally with FFmpeg. It detects sustained motion/activity, not specific kills or game events. Whisper speech cues require the optional faster-whisper package and download a model on first use. Scene detection requires the optional scenedetect package; cuts are only supporting evidence, not highlights by themselves.")
+        tip.setObjectName("muted"); tip.setWordWrap(True); layout.addWidget(tip); layout.addStretch(1)
+        return page
 
     @staticmethod
-    def _duration(value) -> str:
-        if value is None: return "—"
-        seconds = int(value)
-        return f"{seconds // 3600:02}:{(seconds % 3600) // 60:02}:{seconds % 60:02}"
+    def _duration(value):
+        if value is None:return "—"
+        seconds=int(value); return f"{seconds//3600:02}:{(seconds%3600)//60:02}:{seconds%60:02}"
 
     @staticmethod
-    def _size(value) -> str:
-        if value is None: return "—"
-        size = float(value)
-        for unit in ("B", "KB", "MB", "GB", "TB"):
-            if size < 1024 or unit == "TB": return f"{size:.1f} {unit}"
-            size /= 1024
+    def _size(value):
+        if value is None:return "—"
+        size=float(value)
+        for unit in ("B","KB","MB","GB","TB"):
+            if size<1024 or unit=="TB":return f"{size:.1f} {unit}"
+            size/=1024
         return "—"
 
-    def import_videos(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "Import recordings", str(Path.home()), "Video files (" + " ".join("*" + ext for ext in sorted(VIDEO_SUFFIXES)) + ")")
-        if not paths: return
-        added = 0
-        errors = []
-        for raw in paths:
-            path = Path(raw)
-            try:
-                duration = probe_duration(path)
-                self.db.add_vod(path.stem, path, duration)
-                added += 1
-            except (OSError, ValueError) as exc:
-                errors.append(f"{path.name}: {exc}")
+    def refresh_overview(self):
+        self.stat_vods.value_label.setText(str(len(self.db.list_vods())))
+        self.stat_profile.value_label.setText(self.settings.get("profile","Auto"))
+        self.stat_gpu.value_label.setText("Yes" if self.hardware.get("gpu") else "Not detected")
+        access,_=load_tokens(); self.stat_twitch.value_label.setText("Connected" if access else "Not connected")
+
+    def refresh_library(self,*_):
+        if not hasattr(self,"table"):return
+        rows=self.db.list_vods(self.search.text() if hasattr(self,"search") else "")
+        self.table.setRowCount(len(rows))
+        for i,item in enumerate(rows):
+            values=[item["title"],item.get("source","local").title(),self._duration(item.get("duration_seconds")),self._size(item.get("file_size")),item["file_path"]]
+            for j,value in enumerate(values):
+                cell=QTableWidgetItem(str(value))
+                if j==0:cell.setData(Qt.ItemDataRole.UserRole,item["id"])
+                self.table.setItem(i,j,cell)
+        self.library_status.setText(f"{len(rows)} recording(s) — Twitch entries are references; local files are required for clipping.")
+
+    def _start_import(self, paths: list[Path], folder: Path | None = None):
+        if self.import_worker and self.import_worker.isRunning():
+            QMessageBox.information(self, "Import already running", "Let the current import finish first.")
+            return
+        if not paths and folder is None:
+            QMessageBox.information(self, "No videos found", "No supported video files were selected.")
+            return
+        self.import_button.setEnabled(False)
+        self.import_folder_button.setEnabled(False)
+        description = f"recordings from {folder}" if folder is not None else f"{len(paths)} recording(s)"
+        self.statusBar().showMessage(f"Importing {description} in the background…")
+        self.library_status.setText(f"Scanning and probing {description}…")
+        self.import_worker=ImportWorker(self.db.path, paths, folder)
+        self.import_worker.progress_import.connect(self._import_progress)
+        self.import_worker.finished_import.connect(self._import_ready)
+        self.import_worker.failed_import.connect(self._import_failed)
+        self.import_worker.start()
+
+    def _import_progress(self, current: int, total: int, filename: str):
+        self.library_status.setText(f"Importing {current}/{total}: {filename}")
+        self.statusBar().showMessage(f"Importing recording {current} of {total}…")
+
+    def _import_ready(self, count: int, errors):
+        self.import_button.setEnabled(True)
+        self.import_folder_button.setEnabled(True)
         self.refresh_library()
         self.refresh_overview()
-        message = f"Imported or updated {added} recording(s)."
-        if errors: message += "\n\n" + "\n".join(errors[:5])
+        message=f"Imported or updated {count} local recording(s)."
+        if errors:
+            message+="\n\n"+"\n".join(errors[:8])
+        self.statusBar().showMessage(f"Import complete: {count} recording(s).", 7000)
         QMessageBox.information(self, "Import complete", message)
 
-    def _selected_row(self):
-        rows = self.table.selectionModel().selectedRows() if hasattr(self, "table") else []
-        if not rows: return None
-        return rows[0].row()
+    def _import_failed(self, message: str):
+        self.import_button.setEnabled(True)
+        self.import_folder_button.setEnabled(True)
+        self.statusBar().showMessage("Import failed.", 7000)
+        QMessageBox.warning(self, "Import failed", message)
+
+    def import_folder(self):
+        folder=QFileDialog.getExistingDirectory(self,"Choose recording folder",str(Path.home()/ "Videos"))
+        if not folder:return
+        self._start_import([], Path(folder))
+
+    def show_processing_history(self):
+        vod=self._selected_vod()
+        if not vod:
+            QMessageBox.information(self,"Select a VOD","Choose a recording first.")
+            return
+        history=self.db.list_processing_history(vod["id"])
+        if not history:
+            QMessageBox.information(self,"Processing history","No processing history has been recorded for this VOD yet.")
+            return
+        lines=[f'{item["started_at"]} · {item["operation"]} · {item["status"]} · {item["details"]}' for item in history]
+        QMessageBox.information(self,"Processing history","\n".join(lines[:30]))
+
+    def import_videos(self):
+        paths,_=QFileDialog.getOpenFileNames(
+            self,"Import recordings",str(Path.home()),
+            "Video files ("+" ".join("*"+x for x in sorted(VIDEO_SUFFIXES))+")"
+        )
+        if not paths:return
+        self._start_import([Path(raw) for raw in paths])
 
     def _selected_vod(self):
-        row = self._selected_row()
-        if row is None: return None
-        item = self.table.item(row, 0)
-        if not item: return None
-        item_id = item.data(Qt.ItemDataRole.UserRole)
-        return next((vod for vod in self.db.list_vods() if vod["id"] == item_id), None)
+        rows=self.table.selectionModel().selectedRows()
+        if not rows:return None
+        item=self.table.item(rows[0].row(),0)
+        return self.db.get_vod(int(item.data(Qt.ItemDataRole.UserRole))) if item else None
 
-    def remove_selected(self) -> None:
+    def remove_selected(self):
+        vod=self._selected_vod()
+        if not vod:
+            QMessageBox.information(self,"Select a recording","Choose a VOD first."); return
+        answer=QMessageBox.question(self,"Remove entry","Remove this entry from the library? Original video files are never deleted.")
+        if answer==QMessageBox.StandardButton.Yes:
+            self.db.remove_vod(vod["id"]); self.refresh_library(); self.refresh_overview()
+
+    def open_selected(self):
+        vod=self._selected_vod()
+        if not vod:
+            QMessageBox.information(self,"Select a recording","Choose a VOD first."); return
+        if vod.get("source")=="twitch" and vod.get("video_url"):
+            QDesktopServices.openUrl(QUrl(vod["video_url"])); return
+        path=Path(vod["file_path"])
+        if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        else:QMessageBox.warning(self,"File not found","This recording has moved or is no longer available.")
+
+    def analyze_selected_vod(self):
         vod = self._selected_vod()
         if not vod:
-            QMessageBox.information(self, "Select a recording", "Choose a VOD from the library first.")
+            QMessageBox.information(self, "Select a VOD", "Choose a local recording in the library first.")
             return
-        answer = QMessageBox.question(self, "Remove from library", "Remove this entry from VODRIFT? The original video file will NOT be deleted.")
-        if answer == QMessageBox.StandardButton.Yes:
-            self.db.remove_vod(vod["id"])
+        if vod.get("source") != "local":
+            QMessageBox.information(self, "Local file required", "Import a local video file before analyzing it.")
+            return
+        source = Path(vod["file_path"])
+        if not source.is_file():
+            QMessageBox.warning(self, "File not found", "The selected recording is no longer available.")
+            return
+        if self.highlight_worker and self.highlight_worker.isRunning():
+            QMessageBox.information(self, "Analysis running", "VODRIFT is already analyzing a recording.")
+            return
+        self.db.record_processing(vod["id"], "audio_highlight_analysis", "running",
+                                  "Audio energy and peak analysis started.", finished=False)
+        self.statusBar().showMessage("Analyzing audio for potential highlights…")
+        self.highlight_worker = HighlightWorker(source)
+        self.highlight_worker.finished_analysis.connect(lambda results: self._highlights_ready(source, results, vod["id"]))
+        self.highlight_worker.failed_analysis.connect(lambda message: self._highlights_failed(message, vod["id"]))
+        self.highlight_worker.start()
+
+    def create_daily_batch_selected(self):
+        vod = self._selected_vod()
+        if not vod:
+            QMessageBox.information(self, "Select a VOD", "Choose a local recording in the library first.")
+            return
+        if vod.get("source") != "local":
+            QMessageBox.information(self, "Local file required",
+                                    "Twitch entries are references. Import an authorized local recording first.")
+            return
+        source = Path(vod["file_path"])
+        if not source.is_file():
+            QMessageBox.warning(self, "File not found", "The selected recording is no longer available.")
+            return
+        timezone = self.settings.get("posting_timezone", "UTC")
+        try:
+            first = time.fromisoformat(self.settings.get("posting_time_1", "12:00"))
+            second = time.fromisoformat(self.settings.get("posting_time_2", "18:00"))
+            posting_day = datetime.now(ZoneInfo(timezone)).date()
+        except Exception as exc:
+            QMessageBox.warning(self, "Invalid schedule", str(exc))
+            return
+        output = Path(self.settings.get("output_directory", str(Path.home() / "Videos" / "VODRIFT")))
+        self.db.record_processing(
+            vod["id"], "daily_clip_pipeline", "running",
+            "Queued for background highlight analysis and vertical rendering.", finished=False
+        )
+        try:
+            job_id = self.job_queue.enqueue("daily_clip_pipeline", {
+                "vod_id": vod["id"],
+                "source": str(source),
+                "output": str(output),
+                "posting_day": posting_day.isoformat(),
+                "timezone": timezone,
+                "first_post": first.isoformat(),
+                "second_post": second.isoformat(),
+                "use_speech": bool(self.settings.get("use_speech_ai", False)),
+                "use_visual_analysis": bool(self.settings.get("use_visual_analysis", True)),
+                "use_scene_detection": bool(self.settings.get("use_scene_detection", False)),
+            })
+        except (JobError, OSError, ValueError) as exc:
+            self.db.record_processing(vod["id"], "daily_clip_pipeline", "failed", str(exc))
+            QMessageBox.warning(self, "Could not queue pipeline", str(exc))
+            return
+        self.statusBar().showMessage(f"Daily clip job #{job_id} queued. Processing in the background…")
+
+    def _selected_job_id(self):
+        if not hasattr(self, "job_table"):
+            return None
+        selected = self.job_table.selectionModel().selectedRows()
+        if not selected:
+            return None
+        cell = self.job_table.item(selected[0].row(), 0)
+        return int(cell.data(Qt.ItemDataRole.UserRole)) if cell else None
+
+    def refresh_job_table(self):
+        if not hasattr(self, "job_table"):
+            return
+        selected_id = self._selected_job_id()
+        rows = self.job_queue.list_jobs()
+        self.job_table.setRowCount(min(len(rows), 100))
+        active = 0
+        for index, item in enumerate(rows[:100]):
+            if item["status"] in {"queued", "running", "paused"}:
+                active += 1
+            values = [str(item["id"]), item["kind"], item["status"],
+                      f'{item["progress"]:.0f}%', item.get("message", "")]
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(str(value))
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, item["id"])
+                self.job_table.setItem(index, column, cell)
+            if item["id"] == selected_id:
+                self.job_table.selectRow(index)
+        self.job_status.setText(f"{active} active/paused job(s) · {len(rows)} total · newest 100 shown.")
+        manual_render_active = any(
+            item["kind"] == "manual_clip_render" and item["status"] in {"queued", "running", "paused"}
+            for item in rows
+        )
+        if hasattr(self, "clip_action_button"):
+            self.clip_action_button.setEnabled(not manual_render_active)
+            self.vertical_action_button.setEnabled(not manual_render_active)
+
+    def pause_selected_job(self):
+        job_id = self._selected_job_id()
+        if job_id is None:
+            return
+        try:
+            self.job_queue.pause_queued(job_id)
+            self.refresh_job_table()
+        except JobError as exc:
+            QMessageBox.information(self, "Cannot pause job", str(exc) + " Running renders are not interrupted mid-FFmpeg operation.")
+
+    def resume_selected_job(self):
+        job_id = self._selected_job_id()
+        if job_id is None:
+            return
+        try:
+            self.job_queue.resume(job_id)
+            self.refresh_job_table()
+        except JobError as exc:
+            QMessageBox.information(self, "Cannot resume job", str(exc))
+
+    def cancel_selected_job(self):
+        job_id = self._selected_job_id()
+        if job_id is None:
+            return
+        try:
+            self.job_queue.cancel(job_id)
+            self.refresh_job_table()
+        except JobError as exc:
+            QMessageBox.information(self, "Cannot cancel job", str(exc) + " Running jobs are allowed to reach a safe checkpoint.")
+
+    def retry_selected_job(self):
+        job_id = self._selected_job_id()
+        if job_id is None:
+            return
+        try:
+            self.job_queue.retry(job_id)
+            self.refresh_job_table()
+        except JobError as exc:
+            QMessageBox.information(self, "Cannot retry job", str(exc))
+
+    def _on_job_event(self, event: str, payload: dict):
+        self.refresh_job_table()
+        if event == "started":
+            self.statusBar().showMessage(f"Running background job #{payload.get('id', '?')}…")
+        elif event == "completed":
+            job = payload if isinstance(payload, dict) else {}
+            if job.get("kind") == "manual_clip_render":
+                render_kind = (job.get("payload") or {}).get("kind", "clip")
+                output = (job.get("payload") or {}).get("destination", "")
+                self.refresh_clip_library()
+                self.statusBar().showMessage(f"Render job #{job.get('id', '?')} completed.", 7000)
+                if not self._close_after_jobs:
+                    if render_kind == "vertical":
+                        QMessageBox.information(
+                            self, "Vertical clip created",
+                            f"Saved a new 9:16 MP4. It has not been published.\n\n{output}\n\n"
+                            "Use Publishing to schedule it for review and approval."
+                        )
+                    else:
+                        QMessageBox.information(self, "Clip created", f"Saved new clip:\n{output}")
+            else:
+                self.statusBar().showMessage(f"Job #{job.get('id', '?')} completed. Clips are awaiting your approval.")
+                self.refresh_publish_queue()
+                self.refresh_clip_library()
+            QTimer.singleShot(7000, self.statusBar().clearMessage)
+        elif event == "failed":
+            job = payload.get("job", {})
+            error = payload.get("error", "Unknown background job error")
+            self.statusBar().showMessage(f"Job #{job.get('id', '?')} failed.")
+            if not self._close_after_jobs:
+                if job.get("kind") == "manual_clip_render":
+                    render_kind = (job.get("payload") or {}).get("kind", "clip")
+                    title = "Vertical render failed" if render_kind == "vertical" else "Clip failed"
+                    QMessageBox.warning(self, title, error)
+                else:
+                    QMessageBox.warning(self, "Background job failed", error)
+        elif event == "worker_error":
+            self.statusBar().showMessage("Background worker encountered an internal error.")
+
+    def _close_when_import_finishes(self):
+        self._close_after_import = False
+        self.close()
+
+    def _close_when_twitch_fetch_finishes(self):
+        self._close_after_twitch_fetch = False
+        self.close()
+
+    def _close_when_tiktok_auth_finishes(self):
+        self._close_after_tiktok_auth = False
+        self.close()
+
+    def _close_when_publish_worker_finishes(self):
+        self._close_after_publish_worker = False
+        self.close()
+
+    def _finish_close_when_jobs_stop(self):
+        if not self.job_worker.running:
+            self.shutdown_timer.stop()
+            self._close_after_jobs = False
+            self.close()
+
+    def closeEvent(self, event):
+        if getattr(self, "publish_timer", None):
+            self.publish_timer.stop()
+        if getattr(self, "tiktok_publish_worker", None) and self.tiktok_publish_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Waiting for the TikTok publishing check to finish safely…")
+            if not self._close_after_publish_worker:
+                self._close_after_publish_worker = True
+                self.tiktok_publish_worker.finished.connect(self._close_when_publish_worker_finishes)
+            return
+        if getattr(self, "import_worker", None) and self.import_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Waiting for the recording import to finish before closing.")
+            if not self._close_after_import:
+                self._close_after_import = True
+                self.import_worker.finished.connect(self._close_when_import_finishes)
+            return
+        if getattr(self, "twitch_vod_worker", None) and self.twitch_vod_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Waiting for the Twitch VOD request to finish before closing.")
+            if not self._close_after_twitch_fetch:
+                self._close_after_twitch_fetch = True
+                self.twitch_vod_worker.finished.connect(self._close_when_twitch_fetch_finishes)
+            return
+        if getattr(self, "tiktok_auth_worker", None) and self.tiktok_auth_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage("Cancelling the pending TikTok authorization before closing…")
+            if not self._close_after_tiktok_auth:
+                self._close_after_tiktok_auth = True
+                self.tiktok_auth_worker.cancel()
+                self.tiktok_auth_worker.finished.connect(self._close_when_tiktok_auth_finishes)
+            return
+        if getattr(self, "job_worker", None) and self.job_worker.running:
+            event.ignore()
+            self.statusBar().showMessage("Finishing the active background task safely before closing…")
+            if not self._close_after_jobs:
+                self._close_after_jobs = True
+                self.job_worker.stop(timeout=0)
+                self.shutdown_timer.start()
+            return
+        if getattr(self, "folder_watcher", None):
+            self.folder_watcher.stop(timeout=5.0)
+        if getattr(self, "job_refresh_timer", None):
+            self.job_refresh_timer.stop()
+        if getattr(self, "job_worker", None):
+            self.job_worker.stop(timeout=3.0)
+        super().closeEvent(event)
+
+    def _daily_batch_ready(self, items, vod_id=None, job_id=None):
+        if job_id is not None:
+            self.job_queue.complete(job_id, f"Rendered {len(items)} clip(s); awaiting approval.")
+        if vod_id is not None:
+            self.db.record_processing(vod_id, "daily_clip_pipeline", "completed",
+                                      f"Rendered {len(items)} clip(s); all remain approval-gated.")
+        self.statusBar().clearMessage()
+        self.refresh_publish_queue()
+        self.refresh_clip_library()
+        lines=[f"Queue #{item['queue_id']}: {item['start_seconds']:.0f}s–{item['end_seconds']:.0f}s · score {item['score']:.0f}/100" for item in items]
+        QMessageBox.information(self,"Daily clips ready",
+            "VODRIFT rendered two vertical clips and added them to today's schedule. Both require your approval before publishing.\n\n"+"\n".join(lines))
+
+    def _daily_batch_failed(self, message, vod_id=None, job_id=None):
+        if job_id is not None:
+            self.job_queue.fail(job_id, message)
+        if vod_id is not None:
+            self.db.record_processing(vod_id, "daily_clip_pipeline", "failed", message)
+        self.statusBar().clearMessage()
+        QMessageBox.warning(self,"Daily clip pipeline failed",message)
+
+    def _highlights_ready(self, source: Path, results, vod_id=None):
+        if vod_id is not None:
+            self.db.record_processing(vod_id, "audio_highlight_analysis", "completed",
+                                      f"Found {len(results)} audio-based candidate(s).")
+        self.statusBar().clearMessage()
+        report = Path(self.settings.get("output_directory", str(Path.home()/"Videos"/"VODRIFT"))) / (source.stem + "_highlights.json")
+        try:
+            save_highlights(results, report)
+        except OSError as exc:
+            QMessageBox.warning(self, "Could not save analysis", str(exc))
+            return
+        if not results:
+            QMessageBox.information(self, "Analysis complete", "No clear audio activity spikes were found. Try a recording with game/chat audio.")
+            return
+        lines = [f"{item.start_seconds:.0f}s–{item.end_seconds:.0f}s  |  Score {item.score:.0f}/100  |  {item.reason}" for item in results]
+        QMessageBox.information(self, "Potential highlights", "These are audio-based candidates, not confirmed exciting moments:\\n\\n" + "\\n".join(lines) + f"\\n\\nReport saved to:\\n{report}")
+
+    def _highlights_failed(self, message: str, vod_id=None):
+        if vod_id is not None:
+            self.db.record_processing(vod_id, "audio_highlight_analysis", "failed", message)
+        self.statusBar().clearMessage()
+        QMessageBox.warning(self, "Highlight analysis failed", message)
+
+    def _start_clip_render(self, kind: str, source: Path, destination: Path,
+                           start: float, duration: float, vod_id: int):
+        label = "9:16 vertical clip" if kind == "vertical" else "clip"
+        try:
+            job_id = self.job_queue.enqueue("manual_clip_render", {
+                "kind": kind,
+                "vod_id": int(vod_id),
+                "source": str(source),
+                "destination": str(destination),
+                "start_seconds": float(start),
+                "duration_seconds": float(duration),
+            })
+        except (JobError, OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Could not queue render", str(exc))
+            return
+        self.clip_action_button.setEnabled(False)
+        self.vertical_action_button.setEnabled(False)
+        self.statusBar().showMessage(f"{label.title()} job #{job_id} queued. You can keep using VODRIFT.")
+        self.refresh_job_table()
+
+    def create_clip_from_selection(self):
+        vod=self._selected_vod()
+        if not vod:
+            QMessageBox.information(self,"Select a VOD","Choose a local recording in the library first."); return
+        if vod.get("source")!="local":
+            QMessageBox.information(self,"Local file required","This Twitch entry is metadata only. Download or obtain the VOD file through an authorized method, then import the local file before clipping."); return
+        source=Path(vod["file_path"])
+        if not source.is_file():
+            QMessageBox.warning(self,"File not found","The local recording is no longer at its saved location."); return
+        start,ok=QInputDialog.getDouble(self,"Clip start","Start time (seconds):",0,0,864000,2)
+        if not ok:return
+        duration,ok=QInputDialog.getDouble(self,"Clip duration","Clip length (seconds):",30,1,3600,2)
+        if not ok:return
+        folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
+        destination=unique_output_path(folder/f"{safe}_clip_{int(start)}s.mp4")
+        self._start_clip_render("clip", source, destination, start, duration, vod["id"])
+
+    def create_vertical_clip_from_selection(self):
+        vod=self._selected_vod()
+        if not vod:
+            QMessageBox.information(self,"Select a VOD","Choose a local recording in the library first."); return
+        if vod.get("source")!="local":
+            QMessageBox.information(self,"Local file required","Import the authorized local video file before rendering a vertical clip."); return
+        source=Path(vod["file_path"])
+        if not source.is_file():
+            QMessageBox.warning(self,"File not found","The local recording is no longer at its saved location."); return
+        start,ok=QInputDialog.getDouble(self,"Vertical clip start","Start time (seconds):",0,0,864000,2)
+        if not ok:return
+        duration,ok=QInputDialog.getDouble(self,"Vertical clip duration","Clip length (seconds):",30,1,300,2)
+        if not ok:return
+        folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        safe=re.sub(r"[^A-Za-z0-9_-]+","_",source.stem).strip("_") or "vod"
+        destination=unique_output_path(folder/f"{safe}_vertical_{int(start)}s.mp4")
+        self._start_clip_render("vertical", source, destination, start, duration, vod["id"])
+
+    def refresh_clip_library(self):
+        if not hasattr(self,"clip_table"):return
+        folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
+        files=sorted(
+            [*folder.glob("*_clip_*.mp4"), *folder.glob("*_vertical_*.mp4")],
+            key=lambda p:p.stat().st_mtime,
+            reverse=True,
+        ) if folder.exists() else []
+        self.clip_table.setRowCount(len(files))
+        for i,path in enumerate(files[:100]):
+            self.clip_table.setItem(i,0,QTableWidgetItem(path.name))
+            self.clip_table.setItem(i,1,QTableWidgetItem(self._size(path.stat().st_size)))
+            self.clip_table.setItem(i,2,QTableWidgetItem(str(path)))
+
+    def connect_twitch(self):
+        client_id=self.twitch_client_id.text().strip()
+        if not client_id:
+            QMessageBox.information(self,"Twitch Client ID","Create a Twitch Developer app and paste its Client ID here."); return
+        self.settings["twitch_client_id"]=client_id; save_settings(self.settings)
+        try:
+            self.twitch_auth=TwitchAuth(client_id)
+            url=self.twitch_auth.begin()
+            webbrowser.open(url)
+            self.twitch_status.setText("Waiting for Twitch authorization in your browser…")
+            self.auth_timer.start()
+        except TwitchError as exc:QMessageBox.warning(self,"Twitch connection failed",str(exc))
+
+    def _poll_twitch_auth(self):
+        if not self.twitch_auth:return
+        try:
+            tokens=self.twitch_auth.finish_if_ready()
+            if tokens:
+                save_tokens(tokens); self.auth_timer.stop(); self.twitch_auth=None
+                self.refresh_twitch_status()
+                QMessageBox.information(self,"Twitch connected","Your Twitch account is connected securely.")
+                self.fetch_twitch_vods()
+        except TwitchError as exc:
+            self.auth_timer.stop(); self.twitch_auth=None
+            QMessageBox.warning(self,"Twitch authorization failed",str(exc))
+
+    def refresh_twitch_status(self):
+        access,_=load_tokens()
+        if access:
+            self.twitch_status.setText("Connected — ready to fetch your archived VODs.")
+        elif getattr(self, "twitch_client_id_preconfigured", False):
+            self.twitch_status.setText("Not connected. Connect your Twitch account to get started.")
+        else:
+            self.twitch_status.setText("Not connected. Add your Twitch Client ID, then connect.")
+        self.twitch_connect.setEnabled(not bool(access)); self.twitch_disconnect.setEnabled(bool(access))
+
+    def disconnect_twitch(self):
+        clear_tokens(); self.twitch_vods=[]; self.twitch_table.setRowCount(0); self.refresh_twitch_status(); self.refresh_overview()
+
+    def fetch_twitch_vods(self):
+        client_id=self.twitch_client_id.text().strip()
+        if not client_id:
+            QMessageBox.information(self,"Client ID required","Enter the Twitch Client ID in the box above."); return
+        if self.twitch_vod_worker and self.twitch_vod_worker.isRunning():
+            return
+        self.settings["twitch_client_id"]=client_id
+        save_settings(self.settings)
+        self.twitch_refresh.setEnabled(False)
+        self.twitch_status.setText("Contacting Twitch and loading archived VODs…")
+        self.twitch_vod_worker=TwitchVodWorker(client_id)
+        self.twitch_vod_worker.finished_vods.connect(self._twitch_vods_ready)
+        self.twitch_vod_worker.failed_vods.connect(self._twitch_vods_failed)
+        self.twitch_vod_worker.start()
+
+    def _twitch_vods_ready(self, vods):
+        self.twitch_vods=vods
+        try:
+            for vod in self.twitch_vods:
+                self.db.add_twitch_vod(vod)
             self.refresh_library()
             self.refresh_overview()
+            self.twitch_table.setRowCount(len(self.twitch_vods))
+            for i,vod in enumerate(self.twitch_vods):
+                values=[vod.get("title","Untitled"),vod.get("created_at",""),
+                        vod.get("duration",""),str(vod.get("view_count",0))]
+                for j,value in enumerate(values):
+                    cell=QTableWidgetItem(str(value))
+                    if j==0:
+                        cell.setData(Qt.ItemDataRole.UserRole,vod.get("id"))
+                    self.twitch_table.setItem(i,j,cell)
+            self.twitch_status.setText(f"Loaded {len(self.twitch_vods)} archived Twitch VOD(s) (up to the latest 100).")
+        except Exception as exc:
+            self.twitch_status.setText("Twitch VODs were fetched, but could not be saved to the library.")
+            QMessageBox.warning(self,"Could not save Twitch VODs",str(exc))
+        finally:
+            self.twitch_refresh.setEnabled(True)
 
-    def open_selected(self) -> None:
-        vod = self._selected_vod()
-        if not vod:
-            QMessageBox.information(self, "Select a recording", "Choose a VOD from the library first.")
+    def _twitch_vods_failed(self, message: str):
+        self.twitch_refresh.setEnabled(True)
+        self.twitch_status.setText("Could not load Twitch VODs.")
+        QMessageBox.warning(self,"Could not load Twitch VODs",message)
+
+    def _selected_twitch_items(self):
+        indexes={x.row() for x in self.twitch_table.selectionModel().selectedRows()}
+        return [self.twitch_vods[i] for i in sorted(indexes) if i<len(self.twitch_vods)]
+
+    def add_selected_twitch_vods(self):
+        selected=self._selected_twitch_items()
+        if not selected:
+            QMessageBox.information(self,"Select Twitch VODs","Select one or more rows first."); return
+        for vod in selected:self.db.add_twitch_vod(vod)
+        self.refresh_library(); self.refresh_overview()
+        QMessageBox.information(self,"VOD references added",f"Added {len(selected)} Twitch VOD reference(s) to your library. Twitch metadata is saved; local video files are still needed for clipping.")
+
+    def open_selected_twitch(self):
+        selected=self._selected_twitch_items()
+        if not selected:
+            QMessageBox.information(self,"Select a Twitch VOD","Select a VOD row first."); return
+        QDesktopServices.openUrl(QUrl(selected[0].get("url","https://www.twitch.tv")))
+
+    def refresh_hardware(self):
+        self.hardware=detect_hardware()
+        if not hasattr(self,"hardware_layout"):return
+        while self.hardware_layout.rowCount():self.hardware_layout.removeRow(0)
+        data=[("Operating system",self.hardware.get("os")),("Processor",self.hardware.get("cpu")),
+              ("Logical cores",self.hardware.get("logical_cores")),("Memory",f'{self.hardware.get("ram_gb")} GB'),
+              ("NVIDIA GPU",self.hardware.get("gpu") or "Not detected (CPU mode available)"),
+              ("Suggested profile",recommended_profile(self.hardware))]
+        for label,value in data:self.hardware_layout.addRow(label,QLabel(str(value)))
+
+    def choose_output(self):
+        folder=QFileDialog.getExistingDirectory(self,"Choose output folder",self.output_edit.text())
+        if folder:self.output_edit.setText(folder)
+
+    def check_for_updates(self):
+        if self.update_worker and self.update_worker.isRunning():
             return
-        path = Path(vod["file_path"])
-        if path.exists(): QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-        else: QMessageBox.warning(self, "File not found", "This recording has moved or is no longer available.")
+        self.update_button.setEnabled(False)
+        self.update_status.setText("Checking GitHub Releases…")
+        self.update_worker = UpdateCheckWorker(self)
+        self.update_worker.update_ready.connect(self._update_check_ready)
+        self.update_worker.failed.connect(self._update_check_failed)
+        self.update_worker.finished.connect(lambda: self.update_button.setEnabled(True))
+        self.update_worker.start()
 
-    def refresh_hardware(self) -> None:
-        self.hardware = detect_hardware()
-        if not hasattr(self, "hardware_layout"): return
-        while self.hardware_layout.rowCount(): self.hardware_layout.removeRow(0)
-        data = [("Operating system", self.hardware.get("os")), ("Processor", self.hardware.get("cpu")),
-                ("Logical cores", self.hardware.get("logical_cores")), ("Memory", f'{self.hardware.get("ram_gb")} GB'),
-                ("NVIDIA GPU", self.hardware.get("gpu") or "Not detected (CPU mode available)"),
-                ("Suggested profile", recommended_profile(self.hardware))]
-        for label, value in data: self.hardware_layout.addRow(label, QLabel(str(value)))
+    def _update_check_ready(self, update):
+        if update is None:
+            self.update_status.setText(f"VODRIFT {CURRENT_VERSION} is up to date.")
+            QMessageBox.information(self, "No updates available",
+                                    "You're running the latest published VODRIFT release.")
+            return
+        self.update_status.setText(f"Update available: {update.version}")
+        answer = QMessageBox.question(
+            self, "VODRIFT update available",
+            f"Version {update.version} is available. Download and install it now?\n\n"
+            "VODRIFT will close during installation and reopen when the update finishes.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.update_status.setText(f"Update {update.version} is available when you're ready.")
+            return
+        self.update_button.setEnabled(False)
+        self.update_status.setText(f"Downloading and verifying VODRIFT {update.version}…")
+        self.update_stage_worker = UpdateStageWorker(update, self)
+        self.update_stage_worker.staged.connect(self._update_staged)
+        self.update_stage_worker.failed.connect(self._update_stage_failed)
+        self.update_stage_worker.finished.connect(
+            lambda: self.update_button.setEnabled(True)
+        )
+        self.update_stage_worker.start()
 
-    def choose_output(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Choose output folder", self.output_edit.text())
-        if folder: self.output_edit.setText(folder)
+    def _update_staged(self, launcher):
+        self.update_status.setText("Update verified. Restarting VODRIFT…")
+        try:
+            launch_staged_update(launcher)
+            QApplication.quit()
+        except UpdateError as exc:
+            self.update_status.setText("Could not launch the installer.")
+            QMessageBox.warning(self, "VODRIFT update", str(exc))
 
-    def save_preferences(self) -> None:
-        self.settings["profile"] = self.profile_combo.currentText()
-        self.settings["output_directory"] = self.output_edit.text().strip()
+    def _update_stage_failed(self, message):
+        self.update_status.setText("Update download or verification failed.")
+        QMessageBox.warning(self, "VODRIFT update", message)
+
+    def _update_check_failed(self, message):
+        self.update_status.setText("Update check failed.")
+        QMessageBox.warning(self, "VODRIFT update", message)
+
+    def choose_watched_folder(self):
+        folder=QFileDialog.getExistingDirectory(self,"Choose a recording folder",str(Path.home() / "Videos"))
+        if not folder:
+            return
+        current=[item.strip() for item in self.watch_folders_edit.text().split(";") if item.strip()]
+        if folder not in current:
+            current.append(folder)
+        self.watch_folders_edit.setText("; ".join(current))
+
+    def _configure_folder_watcher(self):
+        if self.folder_watcher:
+            self.folder_watcher.stop(timeout=2.0)
+            self.folder_watcher=None
+        folders=self.settings.get("watched_folders",[])
+        enabled=bool(self.settings.get("watch_folders_enabled",False))
+        if not enabled or not folders:
+            if hasattr(self,"watch_status"):
+                self.watch_status.setText("Folder monitoring is disabled or no folders are configured.")
+            return
+        self.folder_watcher=FolderWatcher(
+            self.db, folders, interval_seconds=int(self.settings.get("folder_watch_interval_seconds",60)),
+            on_scan=lambda result: self.folder_watcher_signals.scanned.emit(result),
+            on_error=lambda path, exc: self.folder_watcher_signals.error.emit(f"{path}: {exc}"),
+        )
+        self.folder_watcher.start(scan_immediately=True)
+        if hasattr(self,"watch_status"):
+            self.watch_status.setText(f"Monitoring {len(folders)} folder(s); checking every {self.settings.get('folder_watch_interval_seconds',60)} seconds.")
+
+    def _on_watched_folders_scanned(self, result):
+        added=sum(len(ids) for ids in result.values())
+        if added:
+            self.refresh_library()
+            self.refresh_overview()
+            self.statusBar().showMessage(f"Watched folders found {added} new or updated recording(s).",7000)
+        if hasattr(self,"watch_status"):
+            self.watch_status.setText(f"Last scan checked {len(result)} folder(s); {added} recording(s) imported/updated.")
+
+    def _on_watched_folder_error(self, message):
+        if hasattr(self,"watch_status"):
+            self.watch_status.setText("A watched folder could not be scanned. Check its path and permissions.")
+        self.statusBar().showMessage(f"Folder watcher: {message}",10000)
+
+    def save_preferences(self):
+        self.settings["profile"]=self.profile_combo.currentText()
+        self.settings["output_directory"]=self.output_edit.text().strip()
+        self.settings["use_speech_ai"]=self.speech_ai_checkbox.isChecked()
+        self.settings["use_visual_analysis"]=self.visual_ai_checkbox.isChecked()
+        self.settings["use_scene_detection"]=self.scene_ai_checkbox.isChecked()
+        self.settings["watch_folders_enabled"]=self.watch_folders_checkbox.isChecked()
+        self.settings["watched_folders"]=[item.strip() for item in self.watch_folders_edit.text().split(";") if item.strip()]
         save_settings(self.settings)
+        self._configure_folder_watcher()
         self.stat_profile.value_label.setText(self.settings["profile"])
-        QMessageBox.information(self, "Settings saved", "Your VODRIFT settings have been saved.")
+        QMessageBox.information(self,"Settings saved","Your VODRIFT settings have been saved.")
 
-def main() -> int:
-    app = QApplication(sys.argv)
-    app.setApplicationName("VODRIFT Studio")
-    window = MainWindow()
-    window.show()
-    return app.exec()
+def main():
+    app=QApplication(sys.argv); app.setApplicationName("VODRIFT Studio")
+    window=MainWindow(); window.show(); return app.exec()
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__=="__main__":raise SystemExit(main())

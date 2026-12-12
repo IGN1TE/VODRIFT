@@ -1,0 +1,56 @@
+name: Publish Windows release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Set release version
+        shell: pwsh
+        run: |
+          $Version = $env:GITHUB_REF_NAME.TrimStart([char[]]@("v", "V"))
+          Set-Content -Path app/version.py -Encoding utf8 -Value @('"""Application version."""', ('VERSION = "' + $Version + '"'))
+          "VODRIFT_VERSION=$Version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+          choco install innosetup --no-progress -y
+      - name: Build desktop app
+        shell: pwsh
+        env:
+          VODRIFT_TWITCH_CLIENT_ID: ${{ secrets.VODRIFT_TWITCH_CLIENT_ID }}
+        run: |
+          @'
+          import os
+          from pathlib import Path
+          value = os.environ.get("VODRIFT_TWITCH_CLIENT_ID", "").strip()
+          if not value:
+              raise SystemExit("Missing VODRIFT_TWITCH_CLIENT_ID repository secret. Refusing to publish a release that asks streamers for their own developer app.")
+          Path("app/integrations/twitch/_build_config.py").write_text("CLIENT_ID = " + repr(value) + "\n", encoding="utf-8")
+          '@ | python -
+          python -m PyInstaller --noconfirm --clean --windowed --name VODRIFT --paths . --hidden-import app.integrations.twitch._build_config --collect-all PySide6 --collect-all keyring --add-data "assets;assets" app\main.py
+      - name: Build installer
+        shell: pwsh
+        run: ./scripts/build_installer.ps1
+      - name: Package updater payload
+        shell: pwsh
+        run: Compress-Archive -Path dist\VODRIFT\* -DestinationPath VODRIFT-Windows.zip
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            VODRIFT-Windows.zip
+            dist/installer/VODRIFT-Setup.exe
