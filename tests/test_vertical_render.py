@@ -42,9 +42,7 @@ class VerticalRenderTests(unittest.TestCase):
     def test_empty_output_is_not_reported_as_success(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "source.mp4"
-            source.write_bytes(b"source")
-            with patch("app.editor.vertical.shutil.which", return_value="ffmpeg"), patch("app.engine.ffmpeg_encoding.ffmpeg_encoder_listing", return_value="libx264")
-                 patch("app.editor.vertical.subprocess.run",
+            with patch("app.editor.vertical.shutil.which", return_value="ffmpeg"), patch("app.engine.ffmpeg_encoding.ffmpeg_encoder_listing", return_value="libx264"), patch("app.editor.vertical.subprocess.run", return_value=Mock(returncode=0, stderr="")):
                        return_value=Mock(returncode=0, stderr="")):
                 with self.assertRaisesRegex(EditError, "could not render"):
                     render_vertical_clip(source, Path(temp) / "out.mp4", 0, 5)
