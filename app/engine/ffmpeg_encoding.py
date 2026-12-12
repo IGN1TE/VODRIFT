@@ -25,10 +25,11 @@ def run_h264_with_fallback(
     command_builder: Callable[[str], list[str]],
     *,
     timeout: int,
-    runner: Callable = subprocess.run,
+    runner: Callable | None = None,
     encoder_listing: str | None = None,
 ):
     """Try NVENC only when FFmpeg advertises it, then retry with libx264."""
+    runner = runner or subprocess.run
     listing = ffmpeg_encoder_listing(ffmpeg_path) if encoder_listing is None else encoder_listing
     errors: list[str] = []
     if "h264_nvenc" in listing:
