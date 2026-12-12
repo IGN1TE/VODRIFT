@@ -1,0 +1,48 @@
+name: Archive feedback
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: read
+
+concurrency:
+  group: archive-feedback-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    if: contains(github.event.issue.labels.*.name, 'feedback')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Save feedback issue into repository
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const date = new Date(issue.created_at).toISOString();
+            const content = [
+              `# ${issue.title}`,
+              '',
+              `- Issue: #${issue.number}`,
+              `- Submitted by: @${issue.user.login}`,
+              `- Submitted: ${date}`,
+              `- Public discussion: ${issue.html_url}`,
+              '',
+              '---',
+              '',
+              issue.body || '_No description provided._',
+              ''
+            ].join('\\n');
+            const path = `feedback/issue-${issue.number}.md`;
+            await github.rest.repos.createOrUpdateFileContents({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              path,
+              message: `Archive feedback from issue #${issue.number}`,
+              content: Buffer.from(content, 'utf8').toString('base64'),
+              committer: { name: 'github-actions[bot]', email: '41898282+github-actions[bot]@users.noreply.github.com' },
+              author: { name: 'github-actions[bot]', email: '41898282+github-actions[bot]@users.noreply.github.com' }
+            });
