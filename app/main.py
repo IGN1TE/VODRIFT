@@ -207,7 +207,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("VODRIFT Studio")
-        self.setMinimumSize(1080, 700)
+        self.setMinimumSize(1120, 720)
         icon = ROOT / "assets" / "icons" / "vodrift.svg"
         if icon.exists(): self.setWindowIcon(QIcon(str(icon)))
         self.db = Database()
@@ -275,7 +275,7 @@ class MainWindow(QMainWindow):
     def _build_shell(self):
         root = QWidget(); root.setObjectName("root")
         outer = QHBoxLayout(root); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
-        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(225)
+        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(238)
         side = QVBoxLayout(sidebar); side.setContentsMargins(17,24,17,18)
         brand = QLabel(); brand.setObjectName("brand")
         wordmark = ROOT / "assets" / "branding" / "vodrift-wordmark.svg"
@@ -315,7 +315,7 @@ class MainWindow(QMainWindow):
         elif index==5: self.refresh_publish_queue()
 
     def _page(self,title,subtitle=""):
-        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(30,27,30,28); layout.setSpacing(16)
+        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(36,30,36,30); layout.setSpacing(18)
         layout.addWidget(heading(title))
         if subtitle:
             sub=QLabel(subtitle); sub.setObjectName("muted"); sub.setWordWrap(True); layout.addWidget(sub)
