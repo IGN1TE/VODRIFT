@@ -200,13 +200,16 @@ class JobHandlerTests(unittest.TestCase):
             job = {"payload": {
                 "vod_id": 31, "source": "/gameplay.mp4", "destination": str(output),
                 "start_seconds": 15, "duration_seconds": 25, "kind": "layered_vertical",
-                "facecam": str(facecam), "layout": "split", "background": "solid",
+                "facecam": str(facecam), "facecam_start_seconds": 18,
+            "layout": "split", "background": "solid",
             }}
             with patch("app.services.job_handlers.render_layered_vertical_clip", return_value=output) as render:
                 message = manual_clip_render_handler(job, context, database)
             self.assertIn("facecam.mp4", message)
             self.assertEqual(render.call_args.args[:4], (Path("/gameplay.mp4"), facecam, output, 15.0))
-            self.assertEqual(render.call_args.kwargs, {"layout": "split", "background": "solid"})
+            self.assertEqual(render.call_args.kwargs, {
+                "facecam_start_seconds": 18.0, "layout": "split", "background": "solid"
+            })
             self.assertEqual(database.events[-1][0][1:3], ("layered_vertical_clip_render", "completed"))
 
     def test_manual_layered_vertical_render_rejects_missing_facecam(self):
