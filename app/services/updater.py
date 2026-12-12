@@ -44,7 +44,8 @@ def _version_tuple(value: str) -> tuple[int, ...]:
     numbers = re.findall(r"\d+", value.lstrip("vV"))
     if not numbers:
         raise UpdateError(f"Unrecognized release version: {value}")
-    return tuple(int(part) for part in numbers[:4])
+    parts = tuple(int(part) for part in numbers[:4])
+    return parts + (0,) * (4 - len(parts))
 
 
 def check_for_update(current_version: str = CURRENT_VERSION) -> UpdateInfo | None:
