@@ -37,8 +37,7 @@ class ClipTests(unittest.TestCase):
             source = Path(temp) / "source.mp4"
             destination = Path(temp) / "clip.mp4"
             source.write_bytes(b"source")
-            with patch("app.engine.clipping.ffmpeg_available", return_value=True), \
-                 patch("app.engine.ffmpeg_encoding.ffmpeg_encoder_listing", return_value="libx264"), \\
+            with patch("app.engine.clipping.ffmpeg_available", return_value=True), patch("app.engine.ffmpeg_encoding.ffmpeg_encoder_listing", return_value="libx264")
                  patch("app.engine.clipping.subprocess.run", return_value=Mock(returncode=0, stderr="")):
                 with self.assertRaisesRegex(ClipError, "did not create a usable clip"):
                     render_clip(source, destination, 0, 5)
