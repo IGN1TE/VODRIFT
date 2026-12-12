@@ -44,8 +44,9 @@ A checked item indicates implemented groundwork; it does not imply a production-
 - [x] Creator privacy options are checked before direct-post initialization
 - [x] Approval-first publishing queue
 - [x] Two-post daily timezone-aware scheduling and desktop queue review
-- [x] One-shot runner for due approved clips and asynchronous status reconciliation
-- [ ] Supervised recurring background scheduler and durable retry policy
+- [x] In-app recurring scheduler for due approved clips while VODRIFT is running
+- [x] Asynchronous publishing-status reconciliation
+- [ ] Run scheduler while app is closed (Windows background service) and durable retry policy
 - [ ] Retry policy, durable error recovery and post history UI
 - [ ] YouTube Shorts integration
 - [ ] Instagram Reels integration
