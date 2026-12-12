@@ -2019,7 +2019,6 @@ class MainWindow(QMainWindow):
             "template": "feedback.md",
             "title": f"[Feedback] {summary}",
             "body": body,
-            "labels": "feedback",
         })
         url = "https://github.com/IGN1TE/VODRIFT/issues/new?" + query
         if QDesktopServices.openUrl(QUrl(url)):
