@@ -47,6 +47,28 @@ jobs:
       - name: Package updater payload
         shell: pwsh
         run: Compress-Archive -Path dist\VODRIFT\* -DestinationPath VODRIFT-Windows.zip
+      - name: Verify release package contents
+        shell: pwsh
+        run: |
+          $AppExe = Resolve-Path "dist\\VODRIFT\\VODRIFT.exe" -ErrorAction Stop
+          $Installer = Resolve-Path "dist\\installer\\VODRIFT-Setup.exe" -ErrorAction Stop
+          $Archive = Resolve-Path "VODRIFT-Windows.zip" -ErrorAction Stop
+          foreach ($File in @($AppExe, $Installer, $Archive)) {
+            if ((Get-Item $File).Length -lt 1MB) {
+              throw "Release file is unexpectedly small: $File"
+            }
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $Zip = [System.IO.Compression.ZipFile]::OpenRead($Archive)
+          try {
+            $Entry = $Zip.Entries | Where-Object { $_.FullName -eq "VODRIFT.exe" } | Select-Object -First 1
+            if (-not $Entry -or $Entry.Length -lt 1MB) {
+              throw "Updater ZIP does not contain a valid root-level VODRIFT.exe."
+            }
+          } finally {
+            $Zip.Dispose()
+          }
+          Write-Host "Verified app executable, installer and updater ZIP."
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
