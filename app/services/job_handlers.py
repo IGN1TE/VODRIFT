@@ -59,6 +59,7 @@ def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: 
             creator_preferences=creator_preferences,
             detector_registry=detector_registry,
             use_visual_analysis=bool(payload.get("use_visual_analysis", False)),
+            use_scene_detection=bool(payload.get("use_scene_detection", False)),
             on_progress=lambda value, message: context.progress(value, message),
         )
     except Exception as exc:
