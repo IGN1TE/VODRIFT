@@ -140,6 +140,10 @@ class TikTokClient:
                     detail = exc.read().decode(errors="replace")[:1000]
                     raise TikTokError(f"TikTok video upload HTTP {exc.code}: {detail}") from exc
                 offset = end + 1
+        if offset != size:
+            raise TikTokError(
+                f"TikTok upload stopped early: sent {offset} of {size} bytes."
+            )
 
     def publish_status(self, publish_id: str) -> dict[str, Any]:
         result = self._json_request("/v2/post/publish/status/fetch/", {"publish_id": publish_id})
