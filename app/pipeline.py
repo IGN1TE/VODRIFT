@@ -8,6 +8,7 @@ from app.engine.highlights import analyze_audio, transcribe_optional, HighlightE
 from app.engine.highlight_scoring import rank_highlights
 from app.engine.detector_adapters import DetectorRegistry
 from app.engine.visual_activity import FfmpegVisualActivityAdapter
+from app.engine.scenedetect_adapter import PySceneDetectAdapter
 from app.engine.adaptive_editing import suggest_adaptive_recipe
 from app.editor.vertical import render_vertical_clip, EditError
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
@@ -30,6 +31,7 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
                             creator_preferences: dict | None = None,
                             detector_registry: DetectorRegistry | None = None,
                             use_visual_analysis: bool = False,
+                            use_scene_detection: bool = False,
                             on_progress: Callable[[float, str], None] | None = None) -> list[dict]:
     """Create two best-effort vertical clips and queue them pending human approval.
 
@@ -75,6 +77,15 @@ def create_daily_clip_batch(source: Path, output_directory: Path, queue: Publish
         if on_progress:
             on_progress(32, "Analyzing low-resolution visual activity")
         batch = visual_registry.run(str(source))
+        detections = list(detections or []) + list(batch.detections)
+        detector_status["unavailable"].extend(batch.unavailable)
+        detector_status["errors"].update(batch.errors)
+    if use_scene_detection:
+        scene_registry = DetectorRegistry()
+        scene_registry.register(PySceneDetectAdapter())
+        if on_progress:
+            on_progress(35, "Detecting scene transitions")
+        batch = scene_registry.run(str(source))
         detections = list(detections or []) + list(batch.detections)
         detector_status["unavailable"].extend(batch.unavailable)
         detector_status["errors"].update(batch.errors)
