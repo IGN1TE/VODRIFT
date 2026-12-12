@@ -23,6 +23,7 @@ from app.services.media import VIDEO_SUFFIXES, probe_duration, validate_clip_ran
 from app.services.output_paths import unique_output_path
 from app.services.live_capture import RollingCaptureBuffer
 from app.services.ffmpeg_capture import FFmpegLiveCapture, LiveCaptureError, export_saved_moment
+from app.integrations.obs_websocket import OBSWebSocketClient, OBSWebSocketError
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
 from app.integrations.tiktok.auth import (TikTokDesktopOAuth, TikTokOAuthError, save_app_credentials, load_app_credentials, load_token_bundle, clear_tokens as clear_tiktok_tokens)
@@ -210,6 +211,36 @@ class TikTokPublishWorker(QThread):
 
 
 
+class OBSControlWorker(QThread):
+    completed = Signal(str, object)
+    failed = Signal(str)
+
+    def __init__(self, host: str, port: int, password: str, action: str):
+        super().__init__()
+        self.host, self.port, self.password, self.action = host, port, password, action
+
+    def run(self):
+        try:
+            client = OBSWebSocketClient(self.host, self.port, self.password)
+            if self.action == "connect":
+                version = client.get_version()
+                status = client.get_record_status()
+                result = {"version": version.get("obsVersion", "unknown"),
+                          "recording": bool(status.get("outputActive", False)),
+                          "replay_buffer": bool(status.get("outputActive", False))}
+            elif self.action == "start":
+                result = client.start_recording()
+            elif self.action == "stop":
+                result = client.stop_recording()
+            elif self.action == "replay":
+                result = client.save_replay_buffer()
+            else:
+                raise OBSWebSocketError("Unknown OBS action.")
+            self.completed.emit(self.action, result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class MomentExportWorker(QThread):
     exported = Signal(str)
     failed = Signal(str)
@@ -289,6 +320,7 @@ class MainWindow(QMainWindow):
         self.live_capture_buffer: RollingCaptureBuffer | None = None
         self.saved_live_moment_id: str | None = None
         self.moment_export_worker: MomentExportWorker | None = None
+        self.obs_worker: OBSControlWorker | None = None
         self._close_after_publish_worker = False
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
@@ -542,6 +574,37 @@ class MainWindow(QMainWindow):
             "Live Capture",
             "Keep a rolling local buffer while you stream. Save the last moments without recording the whole session."
         )
+        obs_card = panel()
+        obs_form = QFormLayout(obs_card)
+        obs_form.setContentsMargins(20, 18, 20, 18)
+        self.obs_host_edit = QLineEdit(self.settings.get("obs_host", "127.0.0.1"))
+        self.obs_port_edit = QLineEdit(str(self.settings.get("obs_port", 4455)))
+        self.obs_password_edit = QLineEdit()
+        self.obs_password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.obs_password_edit.setPlaceholderText("OBS WebSocket password (not saved)")
+        obs_form.addRow("OBS host", self.obs_host_edit)
+        obs_form.addRow("WebSocket port", self.obs_port_edit)
+        obs_form.addRow("Password", self.obs_password_edit)
+        obs_actions = QHBoxLayout()
+        self.obs_connect_button = QPushButton("Connect to OBS")
+        self.obs_connect_button.setObjectName("primary")
+        self.obs_connect_button.clicked.connect(lambda: self.run_obs_action("connect"))
+        self.obs_start_button = QPushButton("Start recording")
+        self.obs_start_button.clicked.connect(lambda: self.run_obs_action("start"))
+        self.obs_stop_button = QPushButton("Stop recording")
+        self.obs_stop_button.clicked.connect(lambda: self.run_obs_action("stop"))
+        self.obs_replay_button = QPushButton("Save OBS replay buffer")
+        self.obs_replay_button.clicked.connect(lambda: self.run_obs_action("replay"))
+        for button in (self.obs_connect_button, self.obs_start_button, self.obs_stop_button, self.obs_replay_button):
+            obs_actions.addWidget(button)
+        obs_actions.addStretch(1)
+        obs_form.addRow(obs_actions)
+        self.obs_status = QLabel("OBS is not connected. Enable WebSocket Server in OBS → Tools → WebSocket Server Settings.")
+        self.obs_status.setObjectName("muted")
+        self.obs_status.setWordWrap(True)
+        obs_form.addRow("OBS status", self.obs_status)
+        layout.addWidget(obs_card)
+
         card = panel()
         form = QFormLayout(card)
         form.setContentsMargins(20, 18, 20, 18)
@@ -586,6 +649,56 @@ class MainWindow(QMainWindow):
         layout.addLayout(export_row)
         layout.addStretch(1)
         return page
+
+    def run_obs_action(self, action: str):
+        if self.obs_worker and self.obs_worker.isRunning():
+            return
+        try:
+            host = self.obs_host_edit.text().strip()
+            port = int(self.obs_port_edit.text().strip())
+            password = self.obs_password_edit.text()
+            if not host or not 1 <= port <= 65535:
+                raise ValueError("Enter a valid OBS host and port.")
+            self.settings["obs_host"] = host
+            self.settings["obs_port"] = port
+            save_settings(self.settings)
+        except ValueError as exc:
+            QMessageBox.information(self, "OBS settings", str(exc))
+            return
+        self.obs_status.setText("Connecting to OBS…" if action == "connect" else "Sending request to OBS…")
+        for button in (self.obs_connect_button, self.obs_start_button, self.obs_stop_button, self.obs_replay_button):
+            button.setEnabled(False)
+        self.obs_worker = OBSControlWorker(host, port, password, action)
+        self.obs_worker.completed.connect(self._obs_action_completed)
+        self.obs_worker.failed.connect(self._obs_action_failed)
+        self.obs_worker.finished.connect(self._obs_worker_finished)
+        self.obs_worker.start()
+
+    def _obs_action_completed(self, action: str, result: dict):
+        if action == "connect":
+            self.obs_status.setText(
+                f"Connected to OBS {result.get('version', 'unknown')}. "
+                f"Recording: {'active' if result.get('recording') else 'stopped'}."
+            )
+        elif action == "start":
+            self.obs_status.setText("OBS recording started.")
+        elif action == "stop":
+            self.obs_status.setText("OBS recording stopped. VODRIFT will import the finalized file from a watched folder.")
+        elif action == "replay":
+            self.obs_status.setText("OBS accepted the replay-buffer save request. The clip is written to OBS's configured recording path.")
+            QMessageBox.information(
+                self, "Replay buffer saved",
+                "OBS accepted the save request. The replay file is written to OBS's configured recording path. "
+                "Add that folder to VODRIFT Settings → Watched folders to import it automatically."
+            )
+
+    def _obs_action_failed(self, message: str):
+        self.obs_status.setText("OBS request failed. Check the host, port, password and OBS WebSocket settings.")
+        QMessageBox.warning(self, "OBS connection/action failed", message)
+
+    def _obs_worker_finished(self):
+        for button in (self.obs_connect_button, self.obs_start_button, self.obs_stop_button, self.obs_replay_button):
+            button.setEnabled(True)
 
     def start_live_capture(self):
         source = self.capture_source_edit.text().strip()
