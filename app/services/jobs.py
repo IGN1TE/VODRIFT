@@ -33,6 +33,9 @@ class JobQueue:
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at)")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+            if "checkpoint_json" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN checkpoint_json TEXT")
 
     @contextmanager
     def _connect(self):
@@ -72,6 +75,8 @@ class JobQueue:
         for row in rows:
             item = dict(row)
             item["payload"] = json.loads(item.pop("payload_json"))
+            item["checkpoint"] = json.loads(item["checkpoint_json"]) if item.get("checkpoint_json") else None
+            item.pop("checkpoint_json", None)
             result.append(item)
         return result
 
@@ -160,18 +165,27 @@ class JobQueue:
             item = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
             result = dict(item)
             result["payload"] = json.loads(result.pop("payload_json"))
+            result["checkpoint"] = json.loads(result["checkpoint_json"]) if result.get("checkpoint_json") else None
+            result.pop("checkpoint_json", None)
             return result
 
     def checkpoint(self, job_id: int, name: str, data: dict[str, Any] | None = None) -> None:
         """Persist a named safe-resume checkpoint without changing job status."""
         if not name.strip():
             raise JobError("Checkpoint name is required.")
-        payload = {"name": name.strip(), "data": data or {}}
+        try:
+            payload_json = json.dumps(
+                {"name": name.strip(), "data": data or {}},
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError) as exc:
+            raise JobError(f"Checkpoint data must be JSON-serializable: {exc}") from exc
         with self._connect() as db:
             cur = db.execute(
-                """UPDATE jobs SET message=?,updated_at=CURRENT_TIMESTAMP
+                """UPDATE jobs SET checkpoint_json=?,updated_at=CURRENT_TIMESTAMP
                    WHERE id=? AND status='running'""",
-                ("checkpoint:" + json.dumps(payload, separators=(",", ":"))[:900], job_id),
+                (payload_json, job_id),
             )
             if cur.rowcount != 1:
                 raise JobError("Only a running job can save a checkpoint.")
