@@ -15,7 +15,8 @@ VODRIFT is a Windows-first creator studio for turning long gaming streams into s
 - Basic FFmpeg trim workflow and 9:16 vertical H.264/AAC rendering on background threads, keeping the desktop UI responsive.
 - Optional SRT caption burn-in for vertical renders.
 - Audio-activity highlight candidates with timestamped heuristic scores.
-- Optional faster-whisper speech recognition and phrase-cue scoring; not installed by default.
+- Optional faster-whisper speech recognition and phrase-cue scoring with runtime-aware CUDA/CPU selection; not installed by default.
+- Optional PySceneDetect adaptive scene-transition evidence to complement audio and visual signals; not installed by default.
 - Approval-first publishing queue with configurable timezone and two daily schedule slots.
 - TikTok desktop Login Kit OAuth with loopback callback + PKCE, OS credential-store token persistence and automatic refresh-token rotation.
 - TikTok Content Posting API client with explicit queue approval gate, upload and asynchronous status lookup.
@@ -35,7 +36,7 @@ Twitch Helix provides VOD metadata and watch URLs, not a general VOD file downlo
 ## Highlight detection
 Select a local recording in VOD Library and choose **Find highlights**. VODRIFT analyzes audio energy and peaks. Optional faster-whisper can add transcript context and simple excitement phrase cues. These remain heuristics: they do not yet identify kills, clutches or jokes reliably.
 
-Install optional speech recognition with `pip install -r requirements-optional-ai.txt`. The model downloads on first use when explicitly enabled; it is not required to launch VODRIFT.
+Install optional speech recognition with `pip install -r requirements-optional-ai.txt`. The model downloads on first use when explicitly enabled; VODRIFT selects a supported CUDA or CPU compute mode at runtime. Install optional scene-transition detection with `pip install -r requirements-optional-video.txt`. Neither package is required to launch VODRIFT.
 
 ## Vertical editing and publishing queue
 Use **Create vertical TikTok clip** from the VOD Library to render a 9:16 crop, or **Auto-create 2 daily clips** to analyze a local VOD, rank two audio-led candidates, render them and place them into today's approval queue. The editor engine can burn SRT captions when transcript segments are supplied. The Publishing page lets you choose two rendered MP4s, set an IANA timezone and two daily times, then queue them. Every new queue item starts as `pending_approval`; the user must approve each clip before it can enter the optional TikTok publishing client. Use **Export approved clips for TikTok** to copy approved MP4s into a TikTok-ready folder and open that folder for manual upload.
