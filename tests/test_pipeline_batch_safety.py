@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from app.pipeline import create_daily_clip_batch, PipelineError
 from app.publishing.queue import QueueError
+from app.services.job_worker import JobCancelled
 
 
 class PipelineBatchSafetyTests(unittest.TestCase):
@@ -29,14 +30,15 @@ class PipelineBatchSafetyTests(unittest.TestCase):
     def render_file(self, source, destination, *args, **kwargs):
         Path(destination).write_bytes(b"valid-render")
 
-    def run_pipeline(self, render, schedule=None):
+    def run_pipeline(self, render, schedule=None, on_progress=None):
         with (
             patch("app.pipeline.analyze_audio", return_value=self.candidates()),
             patch("app.pipeline.render_vertical_clip", side_effect=render),
             patch("app.pipeline.schedule_two_daily", side_effect=schedule, return_value=[1, 2]),
         ):
             return create_daily_clip_batch(
-                self.source, self.output, object(), date(2026, 12, 10), "UTC"
+                self.source, self.output, object(), date(2026, 12, 10), "UTC",
+                on_progress=on_progress,
             )
 
     def test_existing_clip_is_never_overwritten(self):
@@ -68,6 +70,27 @@ class PipelineBatchSafetyTests(unittest.TestCase):
 
         with self.assertRaisesRegex(PipelineError, "usable file"):
             self.run_pipeline(empty)
+        self.assertEqual(list(self.output.glob("*.mp4")), [])
+
+    def test_shutdown_after_first_render_removes_all_daily_outputs(self):
+        progress = []
+
+        def stop_after_first(value, message):
+            progress.append((value, message))
+            if value == 65:
+                raise JobCancelled("shutdown requested")
+
+        with self.assertRaises(JobCancelled):
+            self.run_pipeline(self.render_file, on_progress=stop_after_first)
+        self.assertEqual(list(self.output.glob("*.mp4")), [])
+
+    def test_shutdown_before_queueing_removes_both_daily_outputs(self):
+        def stop_before_queue(value, message):
+            if value == 95:
+                raise JobCancelled("shutdown requested")
+
+        with self.assertRaises(JobCancelled):
+            self.run_pipeline(self.render_file, on_progress=stop_before_queue)
         self.assertEqual(list(self.output.glob("*.mp4")), [])
 
     def test_queue_failure_removes_unqueued_renders(self):

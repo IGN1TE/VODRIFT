@@ -85,6 +85,20 @@ def daily_clip_pipeline_handler(job: dict, context, database, publishing_queue: 
     )
     return f"Rendered {len(clips)} clip(s); awaiting approval."
 
+def _remove_incomplete_output(path: Path | None) -> None:
+    """Remove an output left by an unsuccessful or interrupted render."""
+    if path is None:
+        return
+    try:
+        candidate = Path(path)
+        if candidate.is_file():
+            candidate.unlink()
+    except OSError:
+        # Preserve the original render/cancellation error; stale files are surfaced
+        # by the output library and can be cleaned up by the user if locked.
+        pass
+
+
 def manual_clip_render_handler(job: dict, context, database) -> str:
     """Render one user-requested clip as a durable, recoverable background job."""
     payload = job.get("payload") or {}
@@ -115,9 +129,14 @@ def manual_clip_render_handler(job: dict, context, database) -> str:
             output = render_clip(source, destination, start_seconds, duration_seconds)
         if not output.is_file() or output.stat().st_size == 0:
             raise RuntimeError("The renderer did not produce a usable output file.")
+        # If shutdown was requested while FFmpeg was running, discard this output
+        # rather than mark a job complete after the app has begun closing.
+        context.check_cancelled()
     except JobCancelled:
+        _remove_incomplete_output(locals().get("destination"))
         raise
     except Exception as exc:
+        _remove_incomplete_output(locals().get("destination"))
         try:
             database.record_processing(vod_id, operation, "failed", str(exc))
         except Exception:

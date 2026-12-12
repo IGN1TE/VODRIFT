@@ -3,7 +3,7 @@
 **Approved direction:** Option 4, all major capabilities.  
 **Must-haves:** A gameplay intelligence, B AI highlight scoring, C personal learning, F adaptive editing, G multiple edit versions, H facecam studio, M AI assistant, R live clipping, W multi-platform publishing, Z performance learning.  
 **Development:** dependency order.  
-**Git:** continue on `phase-2-twitch-clipping`; PR #2 stays open and unmerged.
+**Git:** PR #2 is merged into `main`; subsequent work ships on focused feature branches and pull requests.
 
 ## Product outcome
 
@@ -228,3 +228,17 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Expanded the background job table to show the saved checkpoint name alongside status, progress and details.
 - The full checkpoint payload is available as a tooltip, keeping the table compact while making recovery state inspectable.
 - This surfaces checkpoint metadata for diagnosis; it does not imply all handlers can yet resume from every checkpoint.
+
+
+### December 12, 2026 — manual render interruption cleanup
+- Manual clip and vertical render handlers now verify shutdown state after FFmpeg returns. If the app is closing, the job remains recoverable instead of being reported complete.
+- Failed or interrupted manual renders remove the incomplete destination file where possible, preventing a partial MP4 from appearing as a finished clip.
+- Added regression tests for encoder failure cleanup and shutdown arriving while FFmpeg is running.
+- This does not forcibly terminate FFmpeg mid-render; it lets the active process return, then discards its output and allows the durable job to recover on next launch.
+
+
+### December 12, 2026 — daily pipeline cancellation cleanup
+- Cooperative shutdown at render-start, between rendered clips, after the final render, or immediately before queue insertion now removes every output created by the interrupted batch.
+- Cancellation is re-raised as a recoverable job interruption rather than being converted into an ordinary pipeline failure.
+- Added regression tests for shutdown between the two renders and immediately before approval-queue insertion.
+- This protects local files and queue consistency; it does not provide arbitrary mid-FFmpeg pause/resume.
