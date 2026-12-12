@@ -392,13 +392,14 @@ class MainWindow(QMainWindow):
         jobs_title = QLabel("Background jobs")
         jobs_title.setStyleSheet("font-size:16px;font-weight:750;color:#f5edff;")
         jobs_box.addWidget(jobs_title)
-        self.job_table = QTableWidget(0, 5)
-        self.job_table.setHorizontalHeaderLabels(["ID", "Task", "Status", "Progress", "Details"])
+        self.job_table = QTableWidget(0, 6)
+        self.job_table.setHorizontalHeaderLabels(["ID", "Task", "Status", "Progress", "Details", "Checkpoint"])
         self.job_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.job_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         for col in (0, 2, 3): self.job_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         self.job_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.job_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.job_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.job_table.setMaximumHeight(190)
         jobs_box.addWidget(self.job_table)
         job_actions = QHBoxLayout()
@@ -1076,12 +1077,17 @@ class MainWindow(QMainWindow):
         for index, item in enumerate(rows[:100]):
             if item["status"] in {"queued", "running", "paused"}:
                 active += 1
+            checkpoint = item.get("checkpoint")
+            checkpoint_text = checkpoint.get("name", "") if isinstance(checkpoint, dict) else ""
             values = [str(item["id"]), item["kind"], item["status"],
-                      f'{item["progress"]:.0f}%', item.get("message", "")]
+                      f'{item["progress"]:.0f}%', item.get("message", ""), checkpoint_text]
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
                 if column == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, item["id"])
+                if column == 5 and checkpoint:
+                    import json
+                    cell.setToolTip(json.dumps(checkpoint, indent=2, ensure_ascii=False))
                 self.job_table.setItem(index, column, cell)
             if item["id"] == selected_id:
                 self.job_table.selectRow(index)
