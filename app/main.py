@@ -1,6 +1,6 @@
 """VODRIFT Studio — Twitch VOD library and local clipping foundation."""
 from __future__ import annotations
-import re, sys, webbrowser, threading
+import re, sys, webbrowser, threading, json
 from datetime import date, time, datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -1086,7 +1086,6 @@ class MainWindow(QMainWindow):
                 if column == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, item["id"])
                 if column == 5 and checkpoint:
-                    import json
                     cell.setToolTip(json.dumps(checkpoint, indent=2, ensure_ascii=False))
                 self.job_table.setItem(index, column, cell)
             if item["id"] == selected_id:
