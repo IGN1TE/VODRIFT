@@ -1,0 +1,12 @@
+name = "vodrift-feedback"
+main = "src/index.js"
+compatibility_date = "2026-12-12"
+
+[vars]
+GITHUB_OWNER = "IGN1TE"
+GITHUB_REPO = "VODRIFT"
+GITHUB_BRANCH = "main"
+
+[[kv_namespaces]]
+binding = "FEEDBACK_LIMITS"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
