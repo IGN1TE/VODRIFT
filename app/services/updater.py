@@ -89,6 +89,41 @@ def check_for_update(current_version: str = CURRENT_VERSION) -> UpdateInfo | Non
     )
 
 
+
+def _install_script_text() -> str:
+    """PowerShell updater with bounded shutdown wait and rollback on launch failure."""
+    return r"""
+param([int]$TargetProcessId, [string]$InstallDir, [string]$NewDir, [string]$BackupDir)
+$ErrorActionPreference = 'Stop'
+$PreviousMoved = $false
+try {
+    try {
+        Wait-Process -Id $TargetProcessId -Timeout 120 -ErrorAction Stop
+    } catch {
+        if (Get-Process -Id $TargetProcessId -ErrorAction SilentlyContinue) {
+            throw 'VODRIFT did not close within 120 seconds; update cancelled.'
+        }
+    }
+    if (Test-Path $BackupDir) { Remove-Item -Recurse -Force $BackupDir }
+    Move-Item -LiteralPath $InstallDir -Destination $BackupDir
+    $PreviousMoved = $true
+    Move-Item -LiteralPath $NewDir -Destination $InstallDir
+    $App = Start-Process -FilePath (Join-Path $InstallDir 'VODRIFT.exe') -PassThru
+    Start-Sleep -Seconds 3
+    if ($App.HasExited) {
+        throw 'The updated VODRIFT process exited during startup; restoring the previous version.'
+    }
+} catch {
+    if ($PreviousMoved -and (Test-Path $BackupDir)) {
+        if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
+        Move-Item -LiteralPath $BackupDir -Destination $InstallDir
+        Start-Process -FilePath (Join-Path $InstallDir 'VODRIFT.exe')
+    }
+    Add-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'VODRIFT-update-error.log') -Value $_
+    exit 1
+}
+""".strip()
+
 def stage_windows_update(info: UpdateInfo, install_directory: Path | None = None) -> Path:
     """Download, verify and extract an update; return a detached installer script."""
     if os.name != "nt" or not getattr(sys, "frozen", False):
@@ -124,29 +159,7 @@ def stage_windows_update(info: UpdateInfo, install_directory: Path | None = None
 
         script = staging / "install-update.ps1"
         backup = parent / (install_dir.name + ".previous")
-        script.write_text(
-            r"""
-param([int]$TargetProcessId, [string]$InstallDir, [string]$NewDir, [string]$BackupDir)
-$ErrorActionPreference = 'Stop'
-try {
-    try { Wait-Process -Id $TargetProcessId -Timeout 120 -ErrorAction Stop } catch {}
-    if (Test-Path $BackupDir) { Remove-Item -Recurse -Force $BackupDir }
-    Move-Item -LiteralPath $InstallDir -Destination $BackupDir
-    try {
-        Move-Item -LiteralPath $NewDir -Destination $InstallDir
-    } catch {
-        if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
-        Move-Item -LiteralPath $BackupDir -Destination $InstallDir
-        throw
-    }
-    Start-Process -FilePath (Join-Path $InstallDir 'VODRIFT.exe')
-} catch {
-    Add-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'VODRIFT-update-error.log') -Value $_
-    exit 1
-}
-""".strip(),
-            encoding="utf-8",
-        )
+        script.write_text(_install_script_text(), encoding="utf-8")
         staged_app = staging / "app"
         extracted.rename(staged_app)
         launcher = staging / "launch-update.cmd"

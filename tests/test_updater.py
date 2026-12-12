@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 import json
 
-from app.services.updater import _version_tuple, check_for_update, UpdateError
+from app.services.updater import _version_tuple, check_for_update, UpdateError, _install_script_text
 
 
 class UpdaterTests(unittest.TestCase):
