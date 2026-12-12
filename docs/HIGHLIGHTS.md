@@ -12,7 +12,11 @@ VODRIFT's baseline detector analyzes audio activity from a local recording.
 The temporary WAV is removed after analysis. The original video is not modified.
 
 ## Optional speech cues
-Install `requirements-optional-ai.txt` to add faster-whisper. The transcription helper uses CPU int8 mode and is lazy-loaded. The local pipeline can use transcript text and simple excitement phrase matches to modestly adjust candidate ranking and provide timestamped caption segments to the vertical renderer.
+Install `requirements-optional-ai.txt` to add faster-whisper. The dependency is optional and loaded only when speech analysis is explicitly enabled. The first transcription may download the selected Whisper model into the local model cache.
+
+VODRIFT asks the installed CTranslate2 runtime which compute types are supported. It prefers CUDA FP16, then CUDA INT8/FP16 when available. If CUDA is unavailable or lacks those supported types, it falls back to CPU INT8, then CPU FP32. This is runtime capability detection, not a promise that every NVIDIA driver/CUDA/cuDNN installation will work. CTranslate2 must be installed with compatible GPU support and the system must have the required NVIDIA driver and CUDA/cuDNN libraries. If the optional runtime cannot initialize, the transcription job reports an actionable error; it does not silently pretend GPU acceleration succeeded.
+
+The local pipeline can use transcript text and simple excitement phrase matches to modestly adjust candidate ranking and provide timestamped caption segments to the vertical renderer.
 
 Speech phrases are weak signals, not semantic understanding. A phrase such as “no way” can occur in an uninteresting moment, and exciting gameplay may contain no speech.
 
