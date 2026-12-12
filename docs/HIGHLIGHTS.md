@@ -20,6 +20,12 @@ The local pipeline can use transcript text and simple excitement phrase matches 
 
 Speech phrases are weak signals, not semantic understanding. A phrase such as “no way” can occur in an uninteresting moment, and exciting gameplay may contain no speech.
 
+## Optional scene-transition evidence
+
+Install `requirements-optional-video.txt` to enable PySceneDetect. When **Scene intelligence** is enabled in Settings, VODRIFT runs its adaptive scene detector locally and records a short timestamped interval around each detected cut. The optional dependency is not installed by default and is reported as unavailable when missing.
+
+Scene cuts are structural editing cues only. A camera cut, menu transition, or ordinary scene change is not necessarily exciting. VODRIFT keeps this signal separate so the ranker can correlate it with audio, speech, visual activity, and other available evidence. It does not treat scene cuts alone as confirmed highlights.
+
 ## Run from Python
 ```python
 from pathlib import Path
