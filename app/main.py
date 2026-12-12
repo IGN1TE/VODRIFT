@@ -1685,7 +1685,13 @@ class MainWindow(QMainWindow):
         try:
             validate_clip_range(start, duration, probe_duration(source))
             if kind=="layered_vertical":
-                validate_clip_range(start, duration, probe_duration(Path(render_options["facecam"])))
+                facecam_start,ok=QInputDialog.getDouble(
+                    self,"Facecam synchronization",
+                    "Facecam timestamp matching the gameplay clip start (seconds):",
+                    start,0,864000,2)
+                if not ok:return
+                render_options["facecam_start_seconds"]=facecam_start
+                validate_clip_range(facecam_start, duration, probe_duration(Path(render_options["facecam"])))
         except ValueError as exc:
             QMessageBox.information(self, "Invalid clip range", str(exc))
             return
