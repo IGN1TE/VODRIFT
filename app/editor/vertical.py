@@ -2,6 +2,7 @@
 from __future__ import annotations
 import math, shutil, subprocess, tempfile
 from pathlib import Path
+from app.engine.ffmpeg_encoding import run_h264_with_fallback
 
 class EditError(RuntimeError):
     pass
@@ -52,17 +53,23 @@ def render_vertical_clip(source: Path, destination: Path, start_seconds: float,
             # FFmpeg filter paths require escaping drive-letter colons and backslashes on Windows.
             escaped = str(srt.resolve()).replace("\\", "/").replace(":", "\\:")
             vf += f",subtitles='{escaped}':force_style='FontName=Arial,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=100'"
-        command = [ffmpeg, "-hide_banner", "-y", "-ss", str(start_seconds), "-i", str(source),
-                   "-t", str(duration_seconds), "-map", "0:v:0", "-map", "0:a?",
-                   "-vf", vf, "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
-                   "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(destination)]
+        timeout = max(240, int(duration_seconds * 12))
+        def command_for(encoder: str) -> list[str]:
+            codec_options = (["-preset", "p4", "-cq", str(crf), "-b:v", "0"]
+                             if encoder == "h264_nvenc"
+                             else ["-preset", preset, "-crf", str(crf)])
+            return [ffmpeg, "-hide_banner", "-y", "-ss", str(start_seconds), "-i", str(source),
+                    "-t", str(duration_seconds), "-map", "0:v:0", "-map", "0:a?",
+                    "-vf", vf, "-c:v", encoder, *codec_options,
+                    "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(destination)]
         try:
-            result = subprocess.run(command, capture_output=True, text=True,
-                                    timeout=max(240, int(duration_seconds * 12)), check=False)
+            result = run_h264_with_fallback(ffmpeg, command_for, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             raise EditError("FFmpeg timed out before the vertical clip finished rendering.") from exc
         except OSError as exc:
             raise EditError(f"Could not start FFmpeg: {exc}") from exc
+        except RuntimeError as exc:
+            raise EditError(str(exc)[-3000:]) from exc
         if result.returncode != 0 or not destination.is_file() or destination.stat().st_size == 0:
             raise EditError((result.stderr or "FFmpeg could not render the vertical clip.")[-1800:])
         return destination
@@ -143,20 +150,25 @@ def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
             escaped = str(srt.resolve()).replace("\\", "/").replace(":", "\\:")
             filters = filters.replace(",format=yuv420p", f",subtitles='{escaped}',format=yuv420p")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        command = [ffmpeg, "-hide_banner", "-y", "-ss", str(start_seconds), "-i", str(source),
-                   "-ss", str(start_seconds), "-i", str(facecam), "-t", str(duration_seconds),
-                   "-filter_complex", filters, "-map", "[outv]" if "[outv]" in filters else "0:v:0",
-                   "-map", "0:a?", "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
-                   "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(destination)]
-        # The graph's final overlay is labeled explicitly for a stable map target.
-        command[command.index("-filter_complex") + 1] = filters.replace("format=yuv420p", "format=yuv420p[outv]")
+        timeout = max(240, int(duration_seconds * 12))
+        def command_for(encoder: str) -> list[str]:
+            codec_options = (["-preset", "p4", "-cq", str(crf), "-b:v", "0"]
+                             if encoder == "h264_nvenc"
+                             else ["-preset", preset, "-crf", str(crf)])
+            return [ffmpeg, "-hide_banner", "-y", "-ss", str(start_seconds), "-i", str(source),
+                    "-ss", str(start_seconds), "-i", str(facecam), "-t", str(duration_seconds),
+                    "-filter_complex", filters.replace("format=yuv420p", "format=yuv420p[outv]"),
+                    "-map", "[outv]", "-map", "0:a?", "-c:v", encoder, *codec_options,
+                    "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart",
+                    str(destination)]
         try:
-            result = subprocess.run(command, capture_output=True, text=True,
-                                    timeout=max(240, int(duration_seconds * 12)), check=False)
+            result = run_h264_with_fallback(ffmpeg, command_for, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             raise EditError("FFmpeg timed out before the layered vertical clip finished rendering.") from exc
         except OSError as exc:
             raise EditError(f"Could not start FFmpeg: {exc}") from exc
+        except RuntimeError as exc:
+            raise EditError(str(exc)[-3000:]) from exc
         if result.returncode != 0 or not destination.is_file() or destination.stat().st_size == 0:
             raise EditError((result.stderr or "FFmpeg could not render layered vertical video.")[-1800:])
         return destination
