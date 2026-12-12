@@ -126,6 +126,7 @@ def layered_filter_graph(width: int = 1080, height: int = 1920, *,
 
 def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
                                  start_seconds: float, duration_seconds: float, *,
+                                 facecam_start_seconds: float | None = None,
                                  layout: str = "floating", background: str = "blur",
                                  captions: list[dict] | None = None,
                                  width: int = 1080, height: int = 1920,
@@ -139,6 +140,9 @@ def render_layered_vertical_clip(source: Path, facecam: Path, destination: Path,
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise EditError("FFmpeg is required and must be available on PATH.")
+    facecam_start_seconds = start_seconds if facecam_start_seconds is None else facecam_start_seconds
+    if not math.isfinite(facecam_start_seconds) or facecam_start_seconds < 0:
+        raise EditError("Facecam start must be a finite, zero-or-greater timestamp.")
     if start_seconds < 0 or duration_seconds <= 0:
         raise EditError("Clip start must be zero or greater and duration must be positive.")
     graph = layered_filter_graph(width, height, layout=layout, background=background)
