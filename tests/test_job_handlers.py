@@ -42,6 +42,7 @@ class JobHandlerTests(unittest.TestCase):
                 "first_post": "11:00",
                 "second_post": "17:00",
                 "use_speech": True,
+                "use_scene_detection": True,
                 "creator_preferences": {"signal_weights": {"chat_spike": 20}},
                 "detections": [{
                     "schema_version": 1, "start_seconds": 12, "end_seconds": 18,
@@ -60,6 +61,7 @@ class JobHandlerTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[2], publishing_queue)
         self.assertEqual(run.call_args.args[4], "America/St_Johns")
         self.assertTrue(run.call_args.kwargs["use_speech"])
+        self.assertTrue(run.call_args.kwargs["use_scene_detection"])
         self.assertEqual(run.call_args.kwargs["creator_preferences"]["signal_weights"]["chat_spike"], 20)
         self.assertEqual(run.call_args.kwargs["detections"][0].kind, "chat_spike")
         run.call_args.kwargs["on_progress"](50, "Rendering")
