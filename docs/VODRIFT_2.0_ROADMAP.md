@@ -101,12 +101,11 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 
 ## Delivery rules
 
-1. Work only on the existing branch and PR #2 unless explicitly instructed otherwise.
-2. Keep PR #2 open and unmerged.
-3. Implement in dependency order, with focused tests and documentation per increment.
-4. Run/report CI for the exact latest commit; distinguish CI from physical-device and live-account testing.
-5. Keep all editing styles optional and user-selectable.
-6. Never claim model accuracy, live capture, publishing or updater reliability without corresponding validation.
+1. Implement in dependency order using focused branches and pull requests.
+2. Keep changes reviewable, with focused tests and documentation per increment.
+3. Run/report CI for the exact latest commit; distinguish CI from physical-device and live-account testing.
+4. Keep all editing styles optional and user-selectable.
+5. Never claim model accuracy, live capture, publishing or updater reliability without corresponding validation.
 
 ## Implementation log
 
@@ -202,3 +201,12 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Added a Settings toggle, job-payload wiring, optional dependency file and documentation for scene intelligence.
 - Both integrations remain optional and local. PySceneDetect is not installed by default; when unavailable the detector registry reports it rather than failing the clip batch.
 - CI is queued/running on the updated branch; no green result is claimed until the exact head completes. GPU acceleration and scene-detection quality still require real Windows hardware/VOD validation.
+
+
+### December 12, 2026 — durable job checkpoint isolation
+- Added a dedicated nullable `checkpoint_json` column through an additive SQLite migration.
+- Job checkpoints no longer overwrite the user-facing status/progress message, so a resumed worker can retain both its last visible status and its recovery metadata.
+- Checkpoint payloads are serialized with strict JSON validation (including rejection of non-finite numbers); malformed checkpoint data raises a clear `JobError`.
+- Job listing and atomic claiming now expose parsed checkpoint data as a separate field.
+- Added regression tests for message preservation, checkpoint round-trip, invalid checkpoint payloads and migration of an existing pre-checkpoint jobs database.
+- CI is pending on the new branch; no integration of checkpoint-aware resume into every worker is claimed yet.
