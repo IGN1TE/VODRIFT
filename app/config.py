@@ -28,6 +28,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "folder_watch_interval_seconds": 60,
     "auto_publish_enabled": False,
     "tiktok_privacy_level": "",
+    "feedback_endpoint": "",
 }
 
 def load_settings() -> dict[str, Any]:
