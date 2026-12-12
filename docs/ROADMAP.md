@@ -24,7 +24,8 @@ A checked item indicates implemented groundwork; it does not imply a production-
 - [ ] Gameplay event detection using optional game-specific signals
 - [x] Candidate highlight ranking and fixed-length candidate boundaries
 - [ ] Creator feedback loop and tunable scoring
-- [ ] Background job manager with pause, cancel, and retry
+- [x] Background job manager with pause and cancel
+- [ ] Automatic retry policy and recovery UI
 - [ ] UI-integrated speech-aware analysis toggle
 
 ## Phase 4 — Editing studio
@@ -32,7 +33,8 @@ A checked item indicates implemented groundwork; it does not imply a production-
 - [x] 9:16 vertical center-crop rendering
 - [x] SRT caption burn-in support
 - [ ] Automatic transcription-to-caption workflow in the desktop UI
-- [ ] Facecam detection and smart framing
+- [x] Separate facecam recording layouts (floating overlay and split screen)
+- [ ] Automatic facecam detection and smart framing
 - [ ] Zoom/effect presets
 - [ ] Timeline-based clip review and manual editing
 
@@ -42,15 +44,22 @@ A checked item indicates implemented groundwork; it does not imply a production-
 - [x] Creator privacy options are checked before direct-post initialization
 - [x] Approval-first publishing queue
 - [x] Two-post daily timezone-aware scheduling and desktop queue review
-- [ ] Background scheduler that publishes due approved clips and reconciles status
+- [x] One-shot runner for due approved clips and asynchronous status reconciliation
+- [ ] Supervised recurring background scheduler and durable retry policy
 - [ ] Retry policy, durable error recovery and post history UI
 - [ ] YouTube Shorts integration
 - [ ] Instagram Reels integration
 
-## Phase 6 — Release and insights
+## Phase 6 — Live streaming, release and insights
+- [x] OBS WebSocket v5 connection, status, recording start/stop and replay-buffer save controls
+- [x] Experimental bounded rolling capture with recent-moment export
+- [x] Documented OBS local-recording + watched-folder workflow
+- [ ] Guided OBS setup and automatic discovery/import of finalized replay-buffer files
 - [ ] Performance and engagement analytics
-- [ ] Windows installer and signed release pipeline
-- [ ] In-app update checks and safe migrations
+- [x] Windows installer and tagged GitHub release workflow (unsigned)
+- [ ] Code signing and real install/update/uninstall smoke validation
+- [x] In-app stable-release update checks with SHA-256 verification and rollback script
+- [ ] Real packaged Windows update smoke test and database migration coverage
 - [ ] Crash reporting controls and diagnostic export
 - [ ] Hardware compatibility testing and Lite-mode tuning
 
