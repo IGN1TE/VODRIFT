@@ -222,3 +222,9 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - SQLite job claiming now acquires an immediate write reservation before selecting the oldest queued job. This prevents concurrent processes from both reading the same queued row and racing to upgrade deferred transactions.
 - Added a two-worker/two-queue-instance regression test proving one queued job is claimed exactly once without lock errors.
 - Cross-process stress behavior remains covered by deterministic local concurrency tests and should still be monitored under real multi-process load.
+
+
+### December 12, 2026 — checkpoint visibility in the desktop monitor
+- Expanded the background job table to show the saved checkpoint name alongside status, progress and details.
+- The full checkpoint payload is available as a tooltip, keeping the table compact while making recovery state inspectable.
+- This surfaces checkpoint metadata for diagnosis; it does not imply all handlers can yet resume from every checkpoint.
