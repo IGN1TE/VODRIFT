@@ -54,5 +54,24 @@ class ApprovedClipExportTests(unittest.TestCase):
                 export_approved_clips(queue, root / "TikTok Uploads")
 
 
+    def test_repeat_export_versions_changed_file_even_when_size_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "source.mp4"
+            source.write_bytes(b"first")
+            queue = PublishingQueue(root / "queue.sqlite3")
+            item_id = queue.enqueue(source, "same clip", "UTC")
+            queue.approve(item_id)
+            destination = root / "TikTok Uploads"
+
+            first = export_approved_clips(queue, destination)
+            source.write_bytes(b"other")
+            second = export_approved_clips(queue, destination)
+
+            self.assertEqual(first[0].stat().st_size, second[0].stat().st_size)
+            self.assertNotEqual(first[0], second[0])
+            self.assertEqual(first[0].read_bytes(), b"first")
+            self.assertEqual(second[0].read_bytes(), b"other")
+
 if __name__ == "__main__":
     unittest.main()
