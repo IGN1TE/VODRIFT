@@ -203,6 +203,21 @@ class TikTokPublishWorker(QThread):
             self.failed.emit(str(exc))
 
 
+
+class UpdateCheckWorker(QThread):
+    """Check the stable release feed without blocking the desktop UI."""
+    update_ready = Signal(object)
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            self.update_ready.emit(check_for_update())
+        except UpdateError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(f"Unexpected update-check error: {exc}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -228,6 +243,7 @@ class MainWindow(QMainWindow):
         self.pipeline_worker = None
         self.tiktok_auth_worker: TikTokAuthWorker | None = None
         self.tiktok_publish_worker: TikTokPublishWorker | None = None
+        self.update_worker: UpdateCheckWorker | None = None
         self._close_after_publish_worker = False
         self.job_signals = JobSignals(self)
         self.job_signals.event.connect(self._on_job_event)
@@ -1437,34 +1453,44 @@ class MainWindow(QMainWindow):
         if folder:self.output_edit.setText(folder)
 
     def check_for_updates(self):
+        if self.update_worker and self.update_worker.isRunning():
+            return
         self.update_button.setEnabled(False)
         self.update_status.setText("Checking GitHub Releases…")
-        QApplication.processEvents()
+        self.update_worker = UpdateCheckWorker(self)
+        self.update_worker.update_ready.connect(self._update_check_ready)
+        self.update_worker.failed.connect(self._update_check_failed)
+        self.update_worker.finished.connect(lambda: self.update_button.setEnabled(True))
+        self.update_worker.start()
+
+    def _update_check_ready(self, update):
+        if update is None:
+            self.update_status.setText(f"VODRIFT {CURRENT_VERSION} is up to date.")
+            QMessageBox.information(self, "No updates available",
+                                    "You're running the latest published VODRIFT release.")
+            return
+        self.update_status.setText(f"Update available: {update.version}")
+        answer = QMessageBox.question(
+            self, "VODRIFT update available",
+            f"Version {update.version} is available. Download and install it now?\n\n"
+            "VODRIFT will close during installation and reopen when the update finishes.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.update_status.setText(f"Update {update.version} is available when you're ready.")
+            return
         try:
-            update=check_for_update()
-            if update is None:
-                self.update_status.setText(f"VODRIFT {CURRENT_VERSION} is up to date.")
-                QMessageBox.information(self,"No updates available","You're running the latest published VODRIFT release.")
-                return
-            self.update_status.setText(f"Update available: {update.version}")
-            answer=QMessageBox.question(
-                self,"VODRIFT update available",
-                f"Version {update.version} is available. Download and install it now?\n\n"
-                "VODRIFT will close during installation and reopen when the update finishes.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-            launcher=stage_windows_update(update)
+            launcher = stage_windows_update(update)
             launch_staged_update(launcher)
             QApplication.quit()
         except UpdateError as exc:
-            self.update_status.setText("Update check/install failed.")
-            QMessageBox.warning(self,"VODRIFT update",str(exc))
-        finally:
-            if self.update_button:
-                self.update_button.setEnabled(True)
+            self.update_status.setText("Update staging failed.")
+            QMessageBox.warning(self, "VODRIFT update", str(exc))
+
+    def _update_check_failed(self, message):
+        self.update_status.setText("Update check failed.")
+        QMessageBox.warning(self, "VODRIFT update", message)
 
     def choose_watched_folder(self):
         folder=QFileDialog.getExistingDirectory(self,"Choose a recording folder",str(Path.home() / "Videos"))
