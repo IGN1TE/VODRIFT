@@ -145,6 +145,10 @@ class JobQueue:
     def claim_next(self, kinds: tuple[str, ...] | None = None) -> dict[str, Any] | None:
         """Atomically claim the oldest queued job; safe across competing workers."""
         with self._connect() as db:
+            # Acquire the SQLite write reservation before selecting. This prevents
+            # competing processes from reading the same queued row and then
+            # racing to upgrade their deferred transactions.
+            db.execute("BEGIN IMMEDIATE")
             if kinds:
                 placeholders = ",".join("?" for _ in kinds)
                 row = db.execute(
