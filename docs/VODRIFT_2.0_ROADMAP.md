@@ -235,3 +235,10 @@ Unit tests for migrations, evidence, scoring, recipes, provider contracts, permi
 - Failed or interrupted manual renders remove the incomplete destination file where possible, preventing a partial MP4 from appearing as a finished clip.
 - Added regression tests for encoder failure cleanup and shutdown arriving while FFmpeg is running.
 - This does not forcibly terminate FFmpeg mid-render; it lets the active process return, then discards its output and allows the durable job to recover on next launch.
+
+
+### December 12, 2026 — daily pipeline cancellation cleanup
+- Cooperative shutdown at render-start, between rendered clips, after the final render, or immediately before queue insertion now removes every output created by the interrupted batch.
+- Cancellation is re-raised as a recoverable job interruption rather than being converted into an ordinary pipeline failure.
+- Added regression tests for shutdown between the two renders and immediately before approval-queue insertion.
+- This protects local files and queue consistency; it does not provide arbitrary mid-FFmpeg pause/resume.
