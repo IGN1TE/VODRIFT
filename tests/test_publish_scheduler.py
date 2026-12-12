@@ -89,5 +89,18 @@ class PublishSchedulerTests(unittest.TestCase):
             self.assertIn("simulated", final["last_error"])
 
 
+    def test_upload_rejects_file_truncated_during_transfer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = Path(folder) / "clip.mp4"
+            video.write_bytes(b"short")
+            response = Mock()
+            response.status = 200
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=False)
+            with patch("app.integrations.tiktok.client.Path.stat", return_value=Mock(st_size=10)), \
+                 patch("app.integrations.tiktok.client.urllib.request.urlopen", return_value=response):
+                with self.assertRaisesRegex(TikTokError, "sent 5 of 10 bytes"):
+                    TikTokClient._upload_file(video, "https://upload.example/video", 10)
+
 if __name__ == "__main__":
     unittest.main()
