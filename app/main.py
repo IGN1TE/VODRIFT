@@ -435,8 +435,8 @@ class MainWindow(QMainWindow):
 
     def _stat_card(self,title,value):
         card=panel(); card.setProperty("designRole", "stat"); box=QVBoxLayout(card); box.setContentsMargins(18,16,18,16)
-        label=QLabel(title); label.setObjectName("muted")
-        val=QLabel(value); val.setStyleSheet("font-size:21px;font-weight:750;color:#d5aaff;")
+        label=QLabel(title); label.setObjectName("statLabel")
+        val=QLabel(value); val.setObjectName("statValue")
         box.addWidget(label); box.addWidget(val); card.value_label=val
         return card
 
@@ -451,7 +451,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(cards)
         hero=panel(); hero.setProperty("designRole", "hero"); box=QVBoxLayout(hero); box.setContentsMargins(28,26,28,26)
         title=QLabel("Find the moments. Make them move.")
-        title.setStyleSheet("font-size:23px;font-weight:800;color:#f5edff;")
+        title.setObjectName("heroTitle")
         copy=QLabel("Bring in Twitch archives or local recordings, then cut a clip without changing your original VOD.")
         copy.setObjectName("muted"); copy.setWordWrap(True)
         row=QHBoxLayout()
@@ -468,7 +468,7 @@ class MainWindow(QMainWindow):
         jobs_box = QVBoxLayout(jobs_panel)
         jobs_box.setContentsMargins(16, 14, 16, 14)
         jobs_title = QLabel("Background jobs")
-        jobs_title.setStyleSheet("font-size:16px;font-weight:750;color:#f5edff;")
+        jobs_title.setObjectName("sectionTitle")
         jobs_box.addWidget(jobs_title)
         self.job_table = QTableWidget(0, 6)
         self.job_table.setHorizontalHeaderLabels(["ID", "Task", "Status", "Progress", "Details", "Checkpoint"])
