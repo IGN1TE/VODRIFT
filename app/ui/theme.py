@@ -143,6 +143,10 @@ QFrame#sidebar {
 QLabel#brand { color: #e8edf7; font-size: 25px; font-weight: 900; letter-spacing: 1px; }
 QLabel#tagline { color: #7a879e; font-size: 9px; font-weight: 700; letter-spacing: 1.7px; }
 QLabel#pageTitle { color: #e8edf7; font-size: 29px; font-weight: 800; letter-spacing: -0.5px; }
+QLabel#heroTitle { color: #f5edff; font-size: 25px; font-weight: 800; letter-spacing: -0.4px; }
+QLabel#sectionTitle { color: #f5edff; font-size: 16px; font-weight: 750; }
+QLabel#statLabel { color: #8792a6; font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
+QLabel#statValue { color: #d5aaff; font-size: 23px; font-weight: 800; }
 QLabel#muted { color: #8792a6; }
 QFrame#panel, QFrame[designRole="card"] {
     background: #131720;
