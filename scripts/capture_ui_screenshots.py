@@ -48,7 +48,10 @@ def main() -> int:
         nonlocal index
         if index >= len(PAGES):
             window.close()
-            app.quit()
+            if window.isVisible():
+                QTimer.singleShot(250, capture_next)
+            else:
+                app.quit()
             return
 
         page_index, filename = PAGES[index]
