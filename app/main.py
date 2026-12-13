@@ -5,7 +5,7 @@ from datetime import date, time, datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl, QThread, Signal, QObject
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtGui import QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QComboBox, QStackedWidget,
@@ -374,6 +374,7 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         resolved = effective_theme_name(theme_name, app)
         if app is not None:
+            app.setFont(QFont("Segoe UI", 10))
             app.setStyleSheet(build_stylesheet(resolved))
         self._active_theme = resolved
 
