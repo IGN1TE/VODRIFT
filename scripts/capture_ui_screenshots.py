@@ -10,6 +10,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+os.chdir(PROJECT_ROOT)
+
 # Isolate all app data before importing VODRIFT modules.
 _preview_profile = Path(tempfile.mkdtemp(prefix="vodrift-ui-preview-"))
 os.environ["LOCALAPPDATA"] = str(_preview_profile)
