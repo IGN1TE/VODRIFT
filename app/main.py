@@ -1449,7 +1449,84 @@ class MainWindow(QMainWindow):
                 cell=QTableWidgetItem(str(value))
                 if j==0:cell.setData(Qt.ItemDataRole.UserRole,item["id"])
                 self.table.setItem(i,j,cell)
-        self.library_status.setText(f"{len(rows)} recording(s) — Twitch entries are references; local files are required for clipping.")
+        if hasattr(self, "library_summary"):
+            local_count = sum(1 for item in rows if item.get("source") == "local")
+            twitch_count = sum(1 for item in rows if item.get("source") == "twitch")
+            self.library_summary.setText(
+                f"YOUR RECORDINGS     {len(rows)} TOTAL     ·     {local_count} LOCAL FILES     ·     {twitch_count} TWITCH REFERENCES"
+            )
+        self.library_status.setText(
+            f"{len(rows)} recording(s) shown. Original files are never changed by clipping."
+        )
+        if hasattr(self, "clip_source_table"):
+            self._refresh_clip_sources()
+
+    def _refresh_clip_sources(self):
+        if not hasattr(self, "clip_source_table"):
+            return
+        rows = self.db.list_vods()
+        table = self.clip_source_table
+        previous_id = None
+        selected = table.selectionModel().selectedRows()
+        if selected:
+            current = table.item(selected[0].row(), 0)
+            if current:
+                previous_id = current.data(Qt.ItemDataRole.UserRole)
+        table.setRowCount(len(rows))
+        selected_row = None
+        for index, item in enumerate(rows):
+            title = QTableWidgetItem(str(item.get("title") or "Untitled recording"))
+            title.setData(Qt.ItemDataRole.UserRole, item["id"])
+            table.setItem(index, 0, title)
+            table.setItem(index, 1, QTableWidgetItem(self._duration(item.get("duration_seconds"))))
+            table.setItem(index, 2, QTableWidgetItem(
+                "LOCAL FILE" if item.get("source") == "local" else "TWITCH"
+            ))
+            if previous_id is not None and item["id"] == previous_id:
+                selected_row = index
+        if selected_row is not None:
+            table.selectRow(selected_row)
+        elif rows:
+            table.selectRow(0)
+        else:
+            self._clip_source_changed(-1, 0, -1, 0)
+
+    def _clip_source_changed(self, current_row, current_column, previous_row, previous_column):
+        if not hasattr(self, "clip_source_title"):
+            return
+        if current_row < 0 or not hasattr(self, "clip_source_table"):
+            self.clip_source_title.setText("Choose a recording")
+            self.clip_source_meta.setText("Import a local video to start creating clips.")
+            self.clip_open_source_button.setEnabled(False)
+            self.clip_create_button.setEnabled(False)
+            self.clip_vertical_button.setEnabled(False)
+            return
+        cell = self.clip_source_table.item(current_row, 0)
+        vod = self.db.get_vod(int(cell.data(Qt.ItemDataRole.UserRole))) if cell else None
+        if not vod:
+            return
+        self.clip_source_title.setText(vod.get("title") or "Untitled recording")
+        duration = self._duration(vod.get("duration_seconds"))
+        source = vod.get("source", "local")
+        path = Path(vod.get("file_path") or "")
+        exists = source == "local" and path.is_file()
+        self.clip_source_meta.setText(
+            f"{duration}  ·  {'Local video file' if exists else 'Twitch reference' if source == 'twitch' else 'File unavailable'}\n"
+            f"{path.name if source == 'local' else 'Import the authorized local video file to edit this VOD.'}"
+        )
+        self.clip_open_source_button.setEnabled(exists)
+        self.clip_create_button.setEnabled(exists)
+        self.clip_vertical_button.setEnabled(exists)
+
+    def _open_clip_source(self):
+        vod = self._selected_vod()
+        if not vod or vod.get("source") != "local":
+            return
+        path = Path(vod.get("file_path") or "")
+        if path.is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        else:
+            QMessageBox.warning(self, "File not found", "This recording is no longer at its saved location.")
 
     def _start_import(self, paths: list[Path], folder: Path | None = None):
         if self.import_worker and self.import_worker.isRunning():
@@ -1516,9 +1593,10 @@ class MainWindow(QMainWindow):
         self._start_import([Path(raw) for raw in paths])
 
     def _selected_vod(self):
-        rows=self.table.selectionModel().selectedRows()
+        source_table = self.clip_source_table if self.stack.currentIndex() == 3 and hasattr(self, "clip_source_table") else self.table
+        rows = source_table.selectionModel().selectedRows()
         if not rows:return None
-        item=self.table.item(rows[0].row(),0)
+        item=source_table.item(rows[0].row(),0)
         return self.db.get_vod(int(item.data(Qt.ItemDataRole.UserRole))) if item else None
 
     def remove_selected(self):
@@ -1952,7 +2030,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self,"clip_table"):return
         folder=Path(self.settings.get("output_directory",str(Path.home()/"Videos"/"VODRIFT")))
         files=sorted(
-            [*folder.glob("*_clip_*.mp4"), *folder.glob("*_vertical_*.mp4")],
+            [*folder.glob("*_clip_*.mp4"), *folder.glob("*_vertical_*.mp4"), *folder.glob("*_facecam_*.mp4")],
             key=lambda p:p.stat().st_mtime,
             reverse=True,
         ) if folder.exists() else []
