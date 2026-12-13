@@ -61,6 +61,13 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python scripts/capture_ui_screenshots.py
+      - name: Upload real UI screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: VODRIFT-UI-Preview
+          path: artifacts/ui-preview/*.png
+          if-no-files-found: error
+          retention-days: 14
       - name: Build test installer
         shell: pwsh
         run: ./scripts/build_installer.ps1
@@ -73,11 +80,4 @@ jobs:
           path: |
             VODRIFT-Windows-Test.zip
             dist/installer/VODRIFT-Setup.exe
-          retention-days: 14
-      - name: Upload real UI screenshots
-        uses: actions/upload-artifact@v4
-        with:
-          name: VODRIFT-UI-Preview
-          path: artifacts/ui-preview/*.png
-          if-no-files-found: error
           retention-days: 14
