@@ -131,7 +131,7 @@ QMainWindow, QWidget#root {
 }
 QWidget {
     color: #e8edf7;
-    font-family: "Segoe UI Variable", "Segoe UI", Arial, sans-serif;
+    font-family: "Segoe UI";
     font-size: 13px;
     selection-background-color: #40335e;
     selection-color: #ffffff;
