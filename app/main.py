@@ -294,7 +294,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("VODRIFT Studio")
-        self.setMinimumSize(1120, 720)
+        self.setMinimumSize(1180, 760)
         icon = ROOT / "assets" / "icons" / "vodrift.svg"
         if icon.exists(): self.setWindowIcon(QIcon(str(icon)))
         self.db = Database()
@@ -384,14 +384,15 @@ class MainWindow(QMainWindow):
     def _build_shell(self):
         root = QWidget(); root.setObjectName("root")
         outer = QHBoxLayout(root); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
-        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(238)
-        side = QVBoxLayout(sidebar); side.setContentsMargins(17,24,17,18)
+        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(252)
+        side = QVBoxLayout(sidebar); side.setContentsMargins(20,28,20,22)
+        side.setSpacing(7)
         brand = QLabel(); brand.setObjectName("brand")
         wordmark = ROOT / "assets" / "branding" / "vodrift-wordmark.svg"
-        if wordmark.exists(): brand.setPixmap(QIcon(str(wordmark)).pixmap(180, 45))
+        if wordmark.exists(): brand.setPixmap(QIcon(str(wordmark)).pixmap(190, 48))
         else: brand.setText("VODRIFT")
         tagline = QLabel("YOUR STREAM. IN MOTION."); tagline.setObjectName("tagline")
-        side.addWidget(brand); side.addWidget(tagline); side.addSpacing(28)
+        side.addWidget(brand); side.addWidget(tagline); side.addSpacing(30)
         nav_items = [("Overview","⌂   Overview"),("VOD Library","▤   VOD Library"),
                      ("Twitch","◉   Twitch"),("Clip Studio","✂   Clip Studio"),
                      ("Live Capture","●   Live Capture"),("Hardware","◈   Hardware"),
@@ -426,14 +427,14 @@ class MainWindow(QMainWindow):
         elif index==6: self.refresh_publish_queue()
 
     def _page(self,title,subtitle=""):
-        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(36,30,36,30); layout.setSpacing(18)
+        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(42,34,42,30); layout.setSpacing(22)
         layout.addWidget(heading(title))
         if subtitle:
             sub=QLabel(subtitle); sub.setObjectName("muted"); sub.setWordWrap(True); layout.addWidget(sub)
         return page,layout
 
     def _stat_card(self,title,value):
-        card=panel(); box=QVBoxLayout(card); box.setContentsMargins(16,14,16,14)
+        card=panel(); card.setProperty("designRole", "stat"); box=QVBoxLayout(card); box.setContentsMargins(18,16,18,16)
         label=QLabel(title); label.setObjectName("muted")
         val=QLabel(value); val.setStyleSheet("font-size:21px;font-weight:750;color:#d5aaff;")
         box.addWidget(label); box.addWidget(val); card.value_label=val
@@ -448,7 +449,7 @@ class MainWindow(QMainWindow):
         self.stat_twitch=self._stat_card("Twitch","Not connected")
         for card in (self.stat_vods,self.stat_profile,self.stat_gpu,self.stat_twitch): cards.addWidget(card)
         layout.addLayout(cards)
-        hero=panel(); box=QVBoxLayout(hero); box.setContentsMargins(24,22,24,22)
+        hero=panel(); hero.setProperty("designRole", "hero"); box=QVBoxLayout(hero); box.setContentsMargins(28,26,28,26)
         title=QLabel("Find the moments. Make them move.")
         title.setStyleSheet("font-size:23px;font-weight:800;color:#f5edff;")
         copy=QLabel("Bring in Twitch archives or local recordings, then cut a clip without changing your original VOD.")
@@ -463,6 +464,7 @@ class MainWindow(QMainWindow):
         note=QLabel("Twitch connection uses OAuth with PKCE. VOD discovery imports Twitch metadata; Twitch does not provide a general VOD-download endpoint through Helix, so video files must be available locally before clipping.")
         note.setObjectName("muted"); note.setWordWrap(True); layout.addWidget(note)
         jobs_panel = panel()
+        jobs_panel.setProperty("designRole", "card")
         jobs_box = QVBoxLayout(jobs_panel)
         jobs_box.setContentsMargins(16, 14, 16, 14)
         jobs_title = QLabel("Background jobs")
@@ -470,6 +472,8 @@ class MainWindow(QMainWindow):
         jobs_box.addWidget(jobs_title)
         self.job_table = QTableWidget(0, 6)
         self.job_table.setHorizontalHeaderLabels(["ID", "Task", "Status", "Progress", "Details", "Checkpoint"])
+        self.job_table.setShowGrid(False)
+        self.job_table.verticalHeader().setVisible(False)
         self.job_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.job_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         for col in (0, 2, 3): self.job_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
@@ -513,6 +517,7 @@ class MainWindow(QMainWindow):
         for w in (self.search,add,add_folder,history,open_btn,clip,vertical,analyze,batch,remove): tools.addWidget(w,1 if w is self.search else 0)
         layout.addLayout(tools)
         self.table=QTableWidget(0,5); self.table.setHorizontalHeaderLabels(["Title","Source","Duration","Size","Location"])
+        self.table.setShowGrid(False); self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         for col in range(4): self.table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.ResizeToContents)
@@ -564,6 +569,7 @@ class MainWindow(QMainWindow):
         box.addWidget(info); box.addWidget(self.ffmpeg_label); box.addWidget(btn,alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(card)
         self.clip_table=QTableWidget(0,3); self.clip_table.setHorizontalHeaderLabels(["Recent clip","Size","Location"])
+        self.clip_table.setShowGrid(False); self.clip_table.verticalHeader().setVisible(False)
         self.clip_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
         self.clip_table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
         self.clip_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
