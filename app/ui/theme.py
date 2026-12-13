@@ -163,14 +163,14 @@ QFrame#panel, QFrame[designRole="card"] {
     border: 1px solid #242936;
     border-radius: 14px;
 }
-QFrame[designRole="stat"] {
+QFrame#panel[designRole="stat"] {
     background: #131720;
     border: 1px solid #29213c;
-    border-top: 2px solid #8154d8;
+
     border-radius: 13px;
 }
-QFrame[designRole="hero"] {
-    background: #181d26;
+QFrame#panel[designRole="hero"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0.35, stop:0 #131720, stop:0.65 #29213c, stop:1 #40335e);
     border: 1px solid #40335e;
     border-radius: 16px;
 }
@@ -192,6 +192,8 @@ QPushButton#primary {
     color: #ffffff;
     font-weight: 750;
 }
+QPushButton#primary:disabled { background: #181d26; color: #8792a6; border-color: #303847; }
+QPushButton:focus { border-color: #c5a4ff; }
 QPushButton#primary:hover { background: #9367e9; border-color: #c5a4ff; }
 QPushButton#nav {
     min-height: 22px;
@@ -211,7 +213,7 @@ QPushButton#nav:checked {
     border-left: 3px solid #9e6efa;
     padding-left: 11px;
 }
-QLineEdit, QComboBox {
+QPlainTextEdit, QLineEdit, QComboBox {
     background: #0f131b;
     border: 1px solid #303847;
     border-radius: 9px;
@@ -221,7 +223,7 @@ QLineEdit, QComboBox {
     min-height: 19px;
 }
 QLineEdit:hover, QComboBox:hover { border-color: #59657a; }
-QLineEdit:focus, QComboBox:focus { border: 1px solid #9e6efa; background: #10151d; }
+QPlainTextEdit:focus, QLineEdit:focus, QComboBox:focus { border: 1px solid #9e6efa; background: #10151d; }
 QComboBox::drop-down { border: 0; width: 25px; }
 QComboBox QAbstractItemView {
     background: #131720; border: 1px solid #303847;

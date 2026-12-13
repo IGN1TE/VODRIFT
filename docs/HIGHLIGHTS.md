@@ -12,6 +12,8 @@ VODRIFT's baseline detector analyzes audio activity from a local recording.
 The temporary WAV is removed after analysis. The original video is not modified.
 
 ## Optional speech cues
+In Settings, enable Whisper speech cues and save. Select a local recording in the library and choose **Find highlights**. Audio analysis covers the recording. Whisper checks the first 30 minutes for speech that can raise a candidate's score. The dialog lists matching phrases. The JSON report includes matched signals and up to 1,200 characters of transcript per candidate, so review it before sharing. To run without transcription, turn off Whisper and save.
+
 Install `requirements-optional-ai.txt` to add faster-whisper. The dependency is optional and loaded only when speech analysis is explicitly enabled. The first transcription may download the selected Whisper model into the local model cache.
 
 VODRIFT asks the installed CTranslate2 runtime which compute types are supported. It prefers CUDA FP16, then CUDA INT8/FP16 when available. If CUDA is unavailable or lacks those supported types, it falls back to CPU INT8, then CPU FP32. This is runtime capability detection, not a promise that every NVIDIA driver/CUDA/cuDNN installation will work. CTranslate2 must be installed with compatible GPU support and the system must have the required NVIDIA driver and CUDA/cuDNN libraries. If the optional runtime cannot initialize, the transcription job reports an actionable error; it does not silently pretend GPU acceleration succeeded.

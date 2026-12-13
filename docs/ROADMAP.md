@@ -26,7 +26,7 @@ A checked item indicates implemented groundwork; it does not imply a production-
 - [ ] Creator feedback loop and tunable scoring
 - [x] Background job manager with pause and cancel
 - [ ] Automatic retry policy and recovery UI
-- [ ] UI-integrated speech-aware analysis toggle
+- [x] UI-integrated speech-aware analysis toggle for Find highlights and automatic clips
 
 ## Phase 4 — Editing studio
 - [x] FFmpeg clip render pipeline

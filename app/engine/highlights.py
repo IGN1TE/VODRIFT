@@ -4,6 +4,7 @@ The baseline detector needs FFmpeg only. Optional faster-whisper transcription c
 add speech-aware context, but is deliberately lazy-loaded and never required.
 """
 from __future__ import annotations
+import re
 import json, math, shutil, subprocess, tempfile, wave
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -151,10 +152,10 @@ def transcribe_optional(source: Path, *, model_size: str = "tiny", max_seconds: 
                            "text": segment.text.strip()})
         return output
 
-def save_highlights(highlights: list[Highlight], destination: Path) -> Path:
+def save_highlights(highlights: list[Highlight] | list[dict], destination: Path) -> Path:
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps([asdict(item) for item in highlights], indent=2), encoding="utf-8")
+    destination.write_text(json.dumps([item if isinstance(item, dict) else asdict(item) for item in highlights], indent=2), encoding="utf-8")
     return destination
 
 def analyze_with_speech(source: Path, *, clip_seconds: float = 30.0,
@@ -182,14 +183,19 @@ def analyze_with_speech(source: Path, *, clip_seconds: float = 30.0,
         snippets = [segment["text"] for segment in matching if segment.get("text")]
         text = " ".join(snippets)
         normalized = text.casefold()
-        hits = sorted(term for term in excitement_terms if term in normalized)
+        hits = sorted(term for term in excitement_terms if re.search(rf"\b{re.escape(term)}\b", normalized))
         boost = min(18.0, 6.0 * len(hits))
+        reason = item.reason
+        if hits:
+            reason += "; speech excitement cues: " + ", ".join(hits)
+        elif text:
+            reason += "; speech context available"
         enriched.append({
             **asdict(item),
             "score": round(min(100.0, item.score + boost), 1),
             "transcript": text[:1200],
             "signals": hits,
-            "reason": item.reason + ("; speech excitement cues: " + ", ".join(hits) if hits else "; speech context available"),
+            "reason": reason,
         })
     enriched.sort(key=lambda row: row["score"], reverse=True)
     return enriched

@@ -1,16 +1,19 @@
 """VODRIFT Studio — Twitch VOD library and local clipping foundation."""
 from __future__ import annotations
+import math
 import re, sys, webbrowser, threading, json
+from dataclasses import asdict
 from datetime import date, time, datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
+from urllib.parse import urlencode
 from PySide6.QtCore import Qt, QTimer, QUrl, QThread, Signal, QObject
-from PySide6.QtGui import QDesktopServices, QFont, QIcon
+from PySide6.QtGui import QDesktopServices, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QComboBox, QStackedWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView,
-    QFormLayout, QInputDialog, QCheckBox,
+    QFormLayout, QInputDialog, QCheckBox, QPlainTextEdit,
 )
 from app.config import APP_DIR, load_settings, save_settings
 from app.hardware import detect_hardware, recommended_profile
@@ -28,7 +31,7 @@ from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, c
 from app.integrations.twitch.client import TwitchClient
 from app.integrations.tiktok.auth import (TikTokDesktopOAuth, TikTokOAuthError, save_app_credentials, load_app_credentials, load_token_bundle, clear_tokens as clear_tiktok_tokens)
 from app.engine.clipping import render_clip, ClipError, ffmpeg_available
-from app.engine.highlights import analyze_audio, HighlightError, save_highlights
+from app.engine.highlights import analyze_audio, analyze_with_speech, save_highlights
 from app.publishing.queue import PublishingQueue, QueueError, schedule_two_daily
 from app.publishing.exporter import export_approved_clips
 from app.publishing.runner import submit_due_approved, reconcile_publishing
@@ -38,6 +41,30 @@ from app.services.updater import check_for_update, stage_windows_update, launch_
 from app.ui.theme import build_stylesheet, effective_theme_name
 
 ROOT = Path(__file__).resolve().parent.parent
+
+class WaveformBanner(QFrame):
+    """Decorative waveform confined to the unused side of the overview banner."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        width = min(340, self.width() - 570)
+        if width < 80:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = self.palette().highlight().color().lighter(230)
+        for offset in range(0, width, 6):
+            t = offset / width
+            envelope = math.sin(math.pi * t) ** 2
+            pulse = abs(math.sin(14 * t) * math.cos(37 * t))
+            half = int(2 + envelope * (15 + 52 * pulse))
+            color.setAlphaF(0.2 + 0.75 * envelope)
+            painter.setPen(QPen(color, 3, Qt.SolidLine, Qt.RoundCap))
+            x = self.width() - width - 26 + offset
+            y = self.height() // 2
+            painter.drawLine(x, y - half, x, y + half)
+        painter.end()
+
 
 def panel() -> QFrame:
     frame = QFrame()
@@ -66,18 +93,25 @@ class HighlightWorker(QThread):
     finished_analysis = Signal(object)
     failed_analysis = Signal(str)
 
-    def __init__(self, source: Path):
+    def __init__(self, source: Path, *, use_speech: bool = False):
         super().__init__()
         self.source = source
+        self.use_speech = use_speech
 
     def run(self):
         try:
-            results = analyze_audio(self.source, clip_seconds=30, max_results=12)
-            self.finished_analysis.emit(results)
-        except (HighlightError, OSError, ValueError) as exc:
-            self.failed_analysis.emit(str(exc))
-
-
+            if self.use_speech:
+                results = analyze_with_speech(self.source, clip_seconds=30, max_results=12)
+            else:
+                results = [asdict(item) for item in analyze_audio(self.source, clip_seconds=30, max_results=12)]
+        except Exception as exc:
+            # Optional model loaders and FFmpeg can raise backend-specific errors.
+            message = str(exc) or type(exc).__name__
+            if self.use_speech:
+                message += "\nTo retry with audio alone, disable Whisper speech cues in Settings."
+            self.failed_analysis.emit(message)
+            return
+        self.finished_analysis.emit(results)
 
 
 class ImportWorker(QThread):
@@ -385,25 +419,31 @@ class MainWindow(QMainWindow):
     def _build_shell(self):
         root = QWidget(); root.setObjectName("root")
         outer = QHBoxLayout(root); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
-        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(252)
+        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(218)
         side = QVBoxLayout(sidebar); side.setContentsMargins(20,28,20,22)
         side.setSpacing(7)
         brand = QLabel(); brand.setObjectName("brand")
         wordmark = ROOT / "assets" / "branding" / "vodrift-wordmark.svg"
         if wordmark.exists(): brand.setPixmap(QIcon(str(wordmark)).pixmap(190, 48))
         else: brand.setText("VODRIFT")
-        tagline = QLabel("YOUR STREAM. IN MOTION."); tagline.setObjectName("tagline")
-        side.addWidget(brand); side.addWidget(tagline); side.addSpacing(30)
-        nav_items = [("Overview","⌂   Overview"),("VOD Library","▤   VOD Library"),
-                     ("Twitch","◉   Twitch"),("Clip Studio","✂   Clip Studio"),
-                     ("Live Capture","●   Live Capture"),("Hardware","◈   Hardware"),
-                     ("Publishing","◷   Publishing"),("Settings","⚙   Settings")]
-        for index, (name, label) in enumerate(nav_items):
-            button = QPushButton(label); button.setObjectName("nav"); button.setCheckable(True)
+        side.addWidget(brand)
+        names = ["Overview", "VOD Library", "Twitch", "Clip Studio", "Live Capture",
+                 "Hardware", "Publishing", "Settings", "Feedback"]
+        for index, name in enumerate(names):
+            button = QPushButton(name)
+            button.setObjectName("nav")
+            button.setCheckable(True)
             button.clicked.connect(lambda checked=False, i=index: self.show_page(i))
-            self.nav_buttons.append(button); side.addWidget(button)
-        side.addStretch(1)
-        foot = QLabel("LOCAL-FIRST CREATOR STUDIO"); foot.setObjectName("muted"); side.addWidget(foot)
+            self.nav_buttons.append(button)
+        for group, links in (("WORKSPACE", (0, 1, 3, 4)), ("CHANNELS", (2, 6)), ("SYSTEM", (5, 7, 8))):
+            if group == "SYSTEM":
+                side.addStretch()
+            side.addSpacing(16)
+            label = QLabel("   " + group)
+            label.setObjectName("eyebrow")
+            side.addWidget(label)
+            for i in links:
+                side.addWidget(self.nav_buttons[i])
         outer.addWidget(sidebar); outer.addWidget(self.stack,1)
         self.setCentralWidget(root)
 
@@ -416,6 +456,69 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._hardware_page())
         self.stack.addWidget(self._publishing_page())
         self.stack.addWidget(self._settings_page())
+        self.stack.addWidget(self._feedback_page())
+
+    def _feedback_page(self):
+        page, layout = self._page("Feedback", "Report a problem or suggest a change to VODRIFT.")
+        card = panel()
+        box = QVBoxLayout(card)
+        box.setContentsMargins(24, 22, 24, 22)
+        box.setSpacing(12)
+        self.feedback_kind = QComboBox()
+        self.feedback_kind.addItems(["Bug report", "Feature request", "General feedback"])
+        self.feedback_title = QLineEdit()
+        self.feedback_title.setPlaceholderText("Summarize your feedback")
+        self.feedback_title.setMaxLength(120)
+        self.feedback_details = QPlainTextEdit()
+        self.feedback_details.setPlaceholderText("What happened? What would you like to see instead?")
+        self.feedback_details.setMinimumHeight(145)
+        for name, field in (("Category", self.feedback_kind), ("Title", self.feedback_title),
+                            ("Details", self.feedback_details)):
+            label = QLabel(name)
+            label.setBuddy(field)
+            box.addWidget(label)
+            box.addWidget(field)
+        notice = QLabel("Review opens your draft on GitHub. Posted issues are public. Leave out private information and access tokens.")
+        notice.setWordWrap(True)
+        notice.setObjectName("muted")
+        box.addWidget(notice)
+        actions = QHBoxLayout()
+        review = QPushButton("Review on GitHub")
+        review.setObjectName("primary")
+        review.clicked.connect(lambda: self._share_feedback(True))
+        copy = QPushButton("Copy feedback")
+        copy.clicked.connect(lambda: self._share_feedback(False))
+        actions.addWidget(review)
+        actions.addWidget(copy)
+        actions.addStretch()
+        box.addLayout(actions)
+        self.feedback_status = QLabel()
+        self.feedback_status.setWordWrap(True)
+        box.addWidget(self.feedback_status)
+        layout.addWidget(card)
+        return page
+
+    def _share_feedback(self, review):
+        title = self.feedback_title.text().strip()
+        details = self.feedback_details.toPlainText().strip()
+        if not title or not details:
+            self.feedback_status.setText("Enter a title and details to continue.")
+            (self.feedback_title if not title else self.feedback_details).setFocus()
+            return
+        subject = f"[{self.feedback_kind.currentText()}] {title}"
+        if not review:
+            QApplication.clipboard().setText(f"{subject}\n\n{details}")
+            self.feedback_status.setText("Copied to clipboard.")
+            return
+        url = "https://github.com/IGN1TE/VODRIFT/issues/new?" + urlencode(
+            {"title": subject, "body": details})
+        if len(url) > 2000:
+            self.feedback_status.setText("Draft too long for a link. Copy feedback and paste it into a new GitHub issue.")
+        elif QDesktopServices.openUrl(QUrl.fromEncoded(url.encode("ascii"))):
+            self.feedback_status.setText("Finish reviewing and posting in your browser.")
+        else:
+            self.feedback_status.setText("Browser unavailable. Use Copy feedback to keep your draft.")
+
 
     def show_page(self,index):
         self.stack.setCurrentIndex(index)
@@ -428,7 +531,7 @@ class MainWindow(QMainWindow):
         elif index==6: self.refresh_publish_queue()
 
     def _page(self,title,subtitle=""):
-        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(42,34,42,30); layout.setSpacing(22)
+        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(34,28,34,26); layout.setSpacing(16)
         layout.addWidget(heading(title))
         if subtitle:
             sub=QLabel(subtitle); sub.setObjectName("muted"); sub.setWordWrap(True); layout.addWidget(sub)
@@ -442,28 +545,40 @@ class MainWindow(QMainWindow):
         return card
 
     def _overview_page(self):
-        page,layout=self._page("Welcome back.","Your stream, your clips, your studio.")
+        page,layout=self._page("Overview")
         cards=QHBoxLayout()
         self.stat_vods=self._stat_card("VODs in library","0")
         self.stat_profile=self._stat_card("Processing profile",self.settings.get("profile","Auto"))
         self.stat_gpu=self._stat_card("GPU detected","Checking…")
         self.stat_twitch=self._stat_card("Twitch","Not connected")
         for card in (self.stat_vods,self.stat_profile,self.stat_gpu,self.stat_twitch): cards.addWidget(card)
-        layout.addLayout(cards)
-        hero=panel(); hero.setProperty("designRole", "hero"); box=QVBoxLayout(hero); box.setContentsMargins(28,26,28,26)
-        title=QLabel("Find the moments. Make them move.")
-        title.setObjectName("heroTitle")
-        copy=QLabel("Bring in Twitch archives or local recordings, then cut a clip without changing your original VOD.")
-        copy.setObjectName("muted"); copy.setWordWrap(True)
-        row=QHBoxLayout()
-        imp=QPushButton("＋  Import local videos"); imp.setObjectName("primary"); imp.clicked.connect(self.import_videos)
-        twitch=QPushButton("Connect Twitch"); twitch.clicked.connect(lambda:self.show_page(2))
-        clips=QPushButton("Open Clip Studio"); clips.clicked.connect(lambda:self.show_page(3))
-        row.addWidget(imp); row.addWidget(twitch); row.addWidget(clips); row.addStretch(1)
-        box.addWidget(title); box.addWidget(copy); box.addSpacing(8); box.addLayout(row)
+        cards.setSpacing(14)
+        hero=WaveformBanner(); hero.setObjectName("panel"); hero.setProperty("designRole", "hero"); box=QVBoxLayout(hero); box.setContentsMargins(28,26,28,26)
+        kicker = QLabel("CLIP STUDIO")
+        kicker.setObjectName("eyebrow")
+        self.hero_title = QLabel("Start with a recording")
+        self.hero_title.setObjectName("heroTitle")
+        copy = QLabel("Find highlights and cut clips while keeping your original video intact.")
+        copy.setObjectName("muted")
+        copy.setWordWrap(True)
+        row = QHBoxLayout()
+        imp = QPushButton("+  Import videos")
+        imp.setObjectName("primary")
+        imp.clicked.connect(self.import_videos)
+        library = QPushButton("Browse library")
+        library.clicked.connect(lambda: self.show_page(1))
+        studio = QPushButton("Open Clip Studio")
+        studio.clicked.connect(lambda: self.show_page(3))
+        for button in (imp, library, studio):
+            row.addWidget(button)
+        row.addStretch()
+        box.addWidget(kicker)
+        box.addWidget(self.hero_title)
+        box.addWidget(copy)
+        box.addSpacing(12)
+        box.addLayout(row)
         layout.addWidget(hero)
-        note=QLabel("Twitch connection uses OAuth with PKCE. VOD discovery imports Twitch metadata; Twitch does not provide a general VOD-download endpoint through Helix, so video files must be available locally before clipping.")
-        note.setObjectName("muted"); note.setWordWrap(True); layout.addWidget(note)
+        layout.addLayout(cards)
         jobs_panel = panel()
         jobs_panel.setProperty("designRole", "card")
         jobs_box = QVBoxLayout(jobs_panel)
@@ -483,7 +598,13 @@ class MainWindow(QMainWindow):
         self.job_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.job_table.setMaximumHeight(190)
         jobs_box.addWidget(self.job_table)
-        job_actions = QHBoxLayout()
+        self.jobs_empty = QLabel("No jobs in progress")
+        self.jobs_empty.setAlignment(Qt.AlignCenter)
+        self.jobs_empty.setMinimumHeight(72)
+        jobs_box.addWidget(self.jobs_empty)
+        self.job_controls = QWidget()
+        job_actions = QHBoxLayout(self.job_controls)
+        job_actions.setContentsMargins(0, 0, 0, 0)
         pause_job = QPushButton("Pause queued"); pause_job.clicked.connect(self.pause_selected_job)
         resume_job = QPushButton("Resume"); resume_job.clicked.connect(self.resume_selected_job)
         cancel_job = QPushButton("Cancel"); cancel_job.clicked.connect(self.cancel_selected_job)
@@ -491,7 +612,7 @@ class MainWindow(QMainWindow):
         refresh_jobs = QPushButton("Refresh"); refresh_jobs.clicked.connect(self.refresh_job_table)
         for button in (pause_job, resume_job, cancel_job, retry_job, refresh_jobs): job_actions.addWidget(button)
         job_actions.addStretch(1)
-        jobs_box.addLayout(job_actions)
+        jobs_box.addWidget(self.job_controls)
         self.job_status = QLabel("Jobs run locally. Running renders finish or recover after restart.")
         self.job_status.setObjectName("muted")
         jobs_box.addWidget(self.job_status)
@@ -503,16 +624,17 @@ class MainWindow(QMainWindow):
     def _library_page(self):
         page, layout = self._page(
             "VOD Library",
-            "Your recordings, archives and source files — organized and ready to become clips."
+            "Select a recording to find highlights or create a clip. Double-click to open the source."
         )
         toolbar = panel()
         toolbar.setProperty("designRole", "card")
         tools = QHBoxLayout(toolbar)
         tools.setContentsMargins(16, 13, 16, 13)
         self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
         self.search.setPlaceholderText("Search recordings by title or file path…")
         self.search.textChanged.connect(self.refresh_library)
-        self.import_button = QPushButton("＋  Import videos")
+        self.import_button = QPushButton("+  Import videos")
         self.import_button.setObjectName("primary")
         self.import_button.clicked.connect(self.import_videos)
         self.import_folder_button = QPushButton("Import folder")
@@ -522,26 +644,28 @@ class MainWindow(QMainWindow):
         tools.addWidget(self.import_folder_button)
         layout.addWidget(toolbar)
 
-        actions = QHBoxLayout()
-        history = QPushButton("Processing history")
+        self.library_actions = QWidget()
+        actions = QHBoxLayout(self.library_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        history = QPushButton("History")
         history.clicked.connect(self.show_processing_history)
         open_btn = QPushButton("Open source")
         open_btn.clicked.connect(self.open_selected)
         self.clip_action_button = QPushButton("Create clip")
         self.clip_action_button.setObjectName("primary")
         self.clip_action_button.clicked.connect(self.create_clip_from_selection)
-        self.vertical_action_button = QPushButton("Create vertical clip")
+        self.vertical_action_button = QPushButton("Vertical clip")
         self.vertical_action_button.clicked.connect(self.create_vertical_clip_from_selection)
         analyze = QPushButton("Find highlights")
         analyze.clicked.connect(self.analyze_selected_vod)
-        batch = QPushButton("Create daily clip batch")
+        batch = QPushButton("Daily batch")
         batch.clicked.connect(self.create_daily_batch_selected)
         remove = QPushButton("Remove entry")
         remove.clicked.connect(self.remove_selected)
         for button in (self.clip_action_button, self.vertical_action_button, analyze, batch, open_btn, history, remove):
             actions.addWidget(button)
         actions.addStretch(1)
-        layout.addLayout(actions)
+        layout.addWidget(self.library_actions)
 
         library_card = panel()
         library_card.setProperty("designRole", "card")
@@ -563,7 +687,13 @@ class MainWindow(QMainWindow):
             self.table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.table.doubleClicked.connect(self.open_selected)
+        self.table.itemSelectionChanged.connect(self._sync_library_actions)
+        self.table.horizontalHeader().setMaximumSectionSize(320)
         library_box.addWidget(self.table, 1)
+        self.library_empty = QLabel()
+        self.library_empty.setAlignment(Qt.AlignCenter)
+        self.library_empty.setObjectName("sectionTitle")
+        library_box.addWidget(self.library_empty, 1)
         self.library_status = QLabel("")
         self.library_status.setObjectName("muted")
         library_box.addWidget(self.library_status)
@@ -629,8 +759,11 @@ class MainWindow(QMainWindow):
         self.clip_source_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.clip_source_table.currentCellChanged.connect(self._clip_source_changed)
         source_box.addWidget(self.clip_source_table, 1)
+        self.sources_empty = QLabel("Import a recording to start editing.")
+        self.sources_empty.setAlignment(Qt.AlignCenter)
+        source_box.addWidget(self.sources_empty, 1)
         source_actions = QHBoxLayout()
-        import_source = QPushButton("＋ Import recording")
+        import_source = QPushButton("+ Import recording")
         import_source.setObjectName("primary")
         import_source.clicked.connect(self.import_videos)
         open_library = QPushButton("Manage library")
@@ -661,12 +794,12 @@ class MainWindow(QMainWindow):
         preview.setObjectName("previewSurface")
         preview_layout = QVBoxLayout(preview)
         preview_layout.setContentsMargins(14, 18, 14, 18)
-        preview_label = QLabel("VODRIFT  /  CLIP WORKSPACE")
+        preview_label = QLabel("CLIP FORMATS")
         preview_label.setObjectName("previewMark")
         preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview_layout.addStretch(1)
         preview_layout.addWidget(preview_label)
-        preview_hint = QLabel("Choose a source, then open it in your video player or start a render.")
+        preview_hint = QLabel("Standard keeps the original frame. Vertical crops to 9:16.")
         preview_hint.setObjectName("muted")
         preview_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview_hint.setWordWrap(True)
@@ -682,7 +815,7 @@ class MainWindow(QMainWindow):
         self.clip_create_button = QPushButton("Create standard clip")
         self.clip_create_button.setObjectName("primary")
         self.clip_create_button.clicked.connect(self.create_clip_from_selection)
-        self.clip_vertical_button = QPushButton("Create vertical clip")
+        self.clip_vertical_button = QPushButton("Vertical clip")
         self.clip_vertical_button.clicked.connect(self.create_vertical_clip_from_selection)
         editor.addWidget(self.clip_open_source_button)
         editor.addWidget(self.clip_create_button)
@@ -707,6 +840,10 @@ class MainWindow(QMainWindow):
         self.clip_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.clip_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         exports_box.addWidget(self.clip_table)
+        self.exports_empty = QLabel("Finished clips will appear here.")
+        self.exports_empty.setAlignment(Qt.AlignCenter)
+        self.exports_empty.setObjectName("muted")
+        exports_box.addWidget(self.exports_empty, 1)
         layout.addWidget(exports_card, 2)
         self._refresh_clip_sources()
         self.refresh_clip_library()
@@ -998,7 +1135,7 @@ class MainWindow(QMainWindow):
         queue_title.setObjectName("eyebrow")
         queue_layout.addWidget(queue_title)
         actions = QHBoxLayout()
-        add = QPushButton("＋ Queue two vertical clips")
+        add = QPushButton("+ Queue two vertical clips")
         add.setObjectName("primary")
         add.clicked.connect(self.queue_two_clips)
         approve = QPushButton("Approve selected")
@@ -1377,7 +1514,7 @@ class MainWindow(QMainWindow):
         )
         self.visual_ai_checkbox.setChecked(bool(self.settings.get("use_visual_analysis", True)))
         self.speech_ai_checkbox = QCheckBox(
-            "Use optional Whisper speech cues in automatic clip selection"
+            "Use Whisper speech cues for Find highlights and automatic clips\nFind highlights transcribes the first 30 minutes. First use may download a model."
         )
         self.speech_ai_checkbox.setChecked(bool(self.settings.get("use_speech_ai", False)))
         self.scene_ai_checkbox = QCheckBox(
@@ -1423,6 +1560,7 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         return page
 
+    @staticmethod
     def _duration(value):
         if value is None:return "—"
         seconds=int(value); return f"{seconds//3600:02}:{(seconds%3600)//60:02}:{seconds%60:02}"
@@ -1437,14 +1575,27 @@ class MainWindow(QMainWindow):
         return "—"
 
     def refresh_overview(self):
-        self.stat_vods.value_label.setText(str(len(self.db.list_vods())))
+        count = len(self.db.list_vods())
+        self.stat_vods.value_label.setText(str(count))
+        self.hero_title.setText("Create your next clip" if count else "Start with a recording")
         self.stat_profile.value_label.setText(self.settings.get("profile","Auto"))
         self.stat_gpu.value_label.setText("Yes" if self.hardware.get("gpu") else "Not detected")
         access,_=load_tokens(); self.stat_twitch.value_label.setText("Connected" if access else "Not connected")
 
+    def _sync_library_actions(self):
+        self.library_actions.setVisible(bool(self.table.selectionModel().selectedRows()))
+
     def refresh_library(self,*_):
         if not hasattr(self,"table"):return
         rows=self.db.list_vods(self.search.text() if hasattr(self,"search") else "")
+        selected = self.table.selectionModel().selectedRows()
+        current = self.table.item(selected[0].row(), 0) if selected else None
+        selected_id = current.data(Qt.UserRole) if current else None
+        self.table.clearSelection()
+        self.table.setVisible(bool(rows))
+        self.library_empty.setVisible(not rows)
+        self.library_empty.setText("No matches. Try another title or clear the search."
+                                   if self.search.text() else "Import a video or folder to get started")
         self.table.setRowCount(len(rows))
         for i,item in enumerate(rows):
             values=[item["title"],item.get("source","local").title(),self._duration(item.get("duration_seconds")),self._size(item.get("file_size")),item["file_path"]]
@@ -1452,14 +1603,18 @@ class MainWindow(QMainWindow):
                 cell=QTableWidgetItem(str(value))
                 if j==0:cell.setData(Qt.ItemDataRole.UserRole,item["id"])
                 self.table.setItem(i,j,cell)
+            if item["id"] == selected_id:
+                self.table.selectRow(i)
+        self._sync_library_actions()
         if hasattr(self, "library_summary"):
             local_count = sum(1 for item in rows if item.get("source") == "local")
             twitch_count = sum(1 for item in rows if item.get("source") == "twitch")
             self.library_summary.setText(
-                f"YOUR RECORDINGS     {len(rows)} TOTAL     ·     {local_count} LOCAL FILES     ·     {twitch_count} TWITCH REFERENCES"
+                f"Recordings ({len(rows)})"
             )
         self.library_status.setText(
-            f"{len(rows)} recording(s) shown. Original files are never changed by clipping."
+            f"Local files  {local_count}     ·     Twitch references  {twitch_count}"
+            if rows else "Importing leaves your original files in place."
         )
         if hasattr(self, "clip_source_table"):
             self._refresh_clip_sources()
@@ -1469,6 +1624,8 @@ class MainWindow(QMainWindow):
             return
         rows = self.db.list_vods()
         table = self.clip_source_table
+        self.sources_empty.setVisible(not rows)
+        table.setVisible(bool(rows))
         previous_id = None
         selected = table.selectionModel().selectedRows()
         if selected:
@@ -1635,10 +1792,12 @@ class MainWindow(QMainWindow):
         if self.highlight_worker and self.highlight_worker.isRunning():
             QMessageBox.information(self, "Analysis running", "VODRIFT is already analyzing a recording.")
             return
+        use_speech = bool(self.settings.get("use_speech_ai", False))
+        mode = "audio and Whisper speech cues" if use_speech else "audio"
         self.db.record_processing(vod["id"], "audio_highlight_analysis", "running",
-                                  "Audio energy and peak analysis started.", finished=False)
-        self.statusBar().showMessage("Analyzing audio for potential highlights…")
-        self.highlight_worker = HighlightWorker(source)
+                                  f"Analyzing {mode}.", finished=False)
+        self.statusBar().showMessage(f"Analyzing {mode} for potential highlights…")
+        self.highlight_worker = HighlightWorker(source, use_speech=use_speech)
         self.highlight_worker.finished_analysis.connect(lambda results: self._highlights_ready(source, results, vod["id"]))
         self.highlight_worker.failed_analysis.connect(lambda message: self._highlights_failed(message, vod["id"]))
         self.highlight_worker.start()
@@ -1702,6 +1861,9 @@ class MainWindow(QMainWindow):
             return
         selected_id = self._selected_job_id()
         rows = self.job_queue.list_jobs()
+        self.jobs_empty.setVisible(not rows)
+        self.job_controls.setVisible(bool(rows))
+        self.job_table.setVisible(bool(rows))
         self.job_table.setRowCount(min(len(rows), 100))
         active = 0
         for index, item in enumerate(rows[:100]):
@@ -1720,7 +1882,11 @@ class MainWindow(QMainWindow):
                 self.job_table.setItem(index, column, cell)
             if item["id"] == selected_id:
                 self.job_table.selectRow(index)
-        self.job_status.setText(f"{active} active/paused job(s) · {len(rows)} total · newest 100 shown.")
+        self.job_status.setText(
+            f"{active} active or paused  ·  Showing {min(len(rows), 100)} of {len(rows)} jobs"
+            if rows else "Queued clips and render progress will appear here."
+        )
+        self.job_status.setAlignment(Qt.AlignLeft if rows else Qt.AlignCenter)
         manual_render_active = any(
             item["kind"] == "manual_clip_render" and item["status"] in {"queued", "running", "paused"}
             for item in rows
@@ -1907,21 +2073,24 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self,"Daily clip pipeline failed",message)
 
     def _highlights_ready(self, source: Path, results, vod_id=None):
-        if vod_id is not None:
-            self.db.record_processing(vod_id, "audio_highlight_analysis", "completed",
-                                      f"Found {len(results)} audio-based candidate(s).")
         self.statusBar().clearMessage()
         report = Path(self.settings.get("output_directory", str(Path.home()/"Videos"/"VODRIFT"))) / (source.stem + "_highlights.json")
         try:
             save_highlights(results, report)
         except OSError as exc:
-            QMessageBox.warning(self, "Could not save analysis", str(exc))
+            self._highlights_failed(f"Could not save analysis: {exc}", vod_id)
             return
+        if vod_id is not None:
+            self.db.record_processing(vod_id, "audio_highlight_analysis", "completed",
+                                      f"Found {len(results)} audio-based candidate(s).")
         if not results:
             QMessageBox.information(self, "Analysis complete", "No clear audio activity spikes were found. Try a recording with game/chat audio.")
             return
-        lines = [f"{item.start_seconds:.0f}s–{item.end_seconds:.0f}s  |  Score {item.score:.0f}/100  |  {item.reason}" for item in results]
-        QMessageBox.information(self, "Potential highlights", "These are audio-based candidates, not confirmed exciting moments:\\n\\n" + "\\n".join(lines) + f"\\n\\nReport saved to:\\n{report}")
+        lines = [
+            f"{item['start_seconds']:.0f}s–{item['end_seconds']:.0f}s  |  Score {item['score']:.0f}/100  |  {item['reason']}"
+            for item in results
+        ]
+        QMessageBox.information(self, "Potential highlights", "Review these suggested moments:\n\n" + "\n".join(lines) + f"\n\nReport saved to:\n{report}")
 
     def _highlights_failed(self, message: str, vod_id=None):
         if vod_id is not None:
@@ -2037,6 +2206,8 @@ class MainWindow(QMainWindow):
             key=lambda p:p.stat().st_mtime,
             reverse=True,
         ) if folder.exists() else []
+        self.exports_empty.setVisible(not files)
+        self.clip_table.setVisible(bool(files))
         self.clip_table.setRowCount(len(files))
         for i,path in enumerate(files[:100]):
             self.clip_table.setItem(i,0,QTableWidgetItem(path.name))
