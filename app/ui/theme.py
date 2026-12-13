@@ -147,6 +147,16 @@ QLabel#heroTitle { color: #f5edff; font-size: 25px; font-weight: 800; letter-spa
 QLabel#sectionTitle { color: #f5edff; font-size: 16px; font-weight: 750; }
 QLabel#statLabel { color: #8792a6; font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
 QLabel#statValue { color: #d5aaff; font-size: 23px; font-weight: 800; }
+QLabel#eyebrow { color: #9e6efa; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; }
+QLabel#statusReady { color: #6ed7a3; font-size: 11px; font-weight: 750; }
+QLabel#statusWarning { color: #f0bd70; font-size: 11px; font-weight: 750; }
+QLabel#previewMark { color: #8792a6; font-size: 14px; font-weight: 800; letter-spacing: 2px; }
+QFrame#previewSurface {
+    background: #0b0f16;
+    border: 1px dashed #40335e;
+    border-radius: 12px;
+    min-height: 150px;
+}
 QLabel#muted { color: #8792a6; }
 QFrame#panel, QFrame[designRole="card"] {
     background: #131720;
