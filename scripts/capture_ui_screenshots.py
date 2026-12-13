@@ -56,16 +56,12 @@ def main() -> int:
         window.repaint()
         app.processEvents()
 
-        screen = app.primaryScreen()
-        if screen is None:
-            failures.append("No desktop screen is available for screenshot capture.")
+        image = window.grab()
+        destination = output / filename
+        if image.isNull() or not image.save(str(destination), "PNG"):
+            failures.append(f"Could not capture {filename}")
         else:
-            image = screen.grabWindow(window.winId())
-            destination = output / filename
-            if image.isNull() or not image.save(str(destination), "PNG"):
-                failures.append(f"Could not capture {filename}")
-            else:
-                print(f"Captured actual VODRIFT page: {destination} ({image.width()}x{image.height()})")
+            print(f"Captured actual VODRIFT page: {destination} ({image.width()}x{image.height()})")
 
         index += 1
         QTimer.singleShot(900, capture_next)
