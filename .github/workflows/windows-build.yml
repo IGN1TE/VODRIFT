@@ -16,6 +16,7 @@ on:
   push:
     branches: [phase-2-twitch-clipping, feature/direct-feedback-gateway, feature/premium-visual-refresh]
     paths:
+      - "scripts/capture_ui_screenshots.py"
       - "app/**"
       - "assets/**"
       - "requirements.txt"
