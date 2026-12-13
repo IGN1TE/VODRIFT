@@ -56,6 +56,8 @@ jobs:
           python -m PyInstaller --noconfirm --clean --windowed --name VODRIFT --paths . --hidden-import app.integrations.twitch._build_config --collect-all PySide6 --collect-all keyring --add-data "assets;assets" app\main.py
       - name: Capture real desktop UI screenshots
         shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python scripts/capture_ui_screenshots.py
       - name: Build test installer
         shell: pwsh
