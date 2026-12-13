@@ -9,11 +9,12 @@ on:
       - "requirements.txt"
       - "scripts/build_windows.ps1"
       - "scripts/build_installer.ps1"
+      - "scripts/capture_ui_screenshots.py"
       - "installer/**"
       - ".github/workflows/windows-build.yml"
       - "docs/TWITCH_SETUP.md"
   push:
-    branches: [phase-2-twitch-clipping, feature/direct-feedback-gateway]
+    branches: [phase-2-twitch-clipping, feature/direct-feedback-gateway, feature/premium-visual-refresh]
     paths:
       - "app/**"
       - "assets/**"
