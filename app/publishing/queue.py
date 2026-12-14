@@ -152,5 +152,25 @@ def schedule_two_daily(queue: PublishingQueue, videos: list[Path], day: date,
     missing = [str(Path(video)) for video in videos if not Path(video).expanduser().is_file()]
     if missing:
         raise QueueError("Cannot schedule a missing rendered video: " + ", ".join(missing))
-    return [queue.enqueue(videos[index], texts[index], timezone, slots[index])
-            for index in range(2)]
+    paths = [Path(video).expanduser().resolve() for video in videos]
+    if paths[0] == paths[1]:
+        raise QueueError("Two distinct videos are required.")
+    # One transaction: never leave a half-scheduled daily batch.
+    try:
+        with queue._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT scheduled_at,status FROM publish_queue WHERE scheduled_at IS NOT NULL").fetchall()
+            occupied = {datetime.fromisoformat(row["scheduled_at"]).astimezone(ZoneInfo(timezone)).date()
+                        for row in existing if row["status"] != "rejected"}
+            if day in occupied:
+                raise QueueError("This posting day already has queued clips. Choose a different day.")
+            ids = []
+            for index in range(2):
+                cur = db.execute("""INSERT INTO publish_queue
+                    (video_path,caption,scheduled_at,timezone,status)
+                    VALUES(?,?,?,?, 'pending_approval')""",
+                    (str(paths[index]), texts[index].strip(), slots[index].isoformat(), timezone))
+                ids.append(int(cur.lastrowid))
+            return ids
+    except sqlite3.Error as exc:
+        raise QueueError("Could not schedule the daily batch.") from exc
