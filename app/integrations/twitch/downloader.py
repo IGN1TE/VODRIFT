@@ -1,12 +1,14 @@
 """Experimental acquisition of a broadcaster's own publicly available archive."""
 from __future__ import annotations
 
+import math
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Callable
 
 from app.services.media import is_video_file, probe_duration
+from app.services.database import parse_twitch_duration
 
 
 class VodDownloadError(RuntimeError):
@@ -45,7 +47,11 @@ def download_owned_archive(client, video_id: str, destination: Path, *,
             raise VodDownloadCancelled("Download cancelled.")
 
     check_cancelled()
-    client.verify_owned_archive(video_id)
+    archive = client.verify_owned_archive(video_id)
+    expected_duration = parse_twitch_duration(archive.get('duration'))
+    def valid_duration(duration):
+        return bool(duration and math.isfinite(duration) and duration > 0 and
+                    (expected_duration is None or abs(duration - expected_duration) <= max(15, expected_duration * 0.01)))
     check_cancelled()
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise VodDownloadError("FFmpeg and FFprobe must be installed before downloading.")
@@ -65,7 +71,7 @@ def download_owned_archive(client, video_id: str, destination: Path, *,
     final = destination / ("twitch_" + video_id + ".mp4")
     if final.exists():
         duration = probe_duration(final)
-        if final.is_file() and final.stat().st_size and duration and duration > 0:
+        if final.is_file() and 0 < final.stat().st_size <= max_bytes and valid_duration(duration):
             return final, duration
         raise VodDownloadError("An existing archive file is invalid. Move it aside before retrying.")
 
@@ -114,8 +120,8 @@ def download_owned_archive(client, video_id: str, destination: Path, *,
         if downloaded.stat().st_size > max_bytes:
             raise VodDownloadError("The completed archive exceeds the download safety limit.")
         duration = probe_duration(downloaded)
-        if not duration or duration <= 0:
-            raise VodDownloadError("Could not verify the downloaded archive.")
+        if not valid_duration(duration):
+            raise VodDownloadError("The archive duration does not match Twitch metadata or could not be verified.")
         check_cancelled()
         if final.exists():
             raise VodDownloadError("An archive file already exists; no files were overwritten.")
