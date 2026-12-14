@@ -31,6 +31,8 @@ separate browser-to-desktop handoff. Reusing desktop PKCE minimizes changes.
 - Restricted staging HTTP API, encrypted persistent pairing grants, atomic one-time consumption, bounded requests and global issuance rate limit. Only approved pilot users with a separately provisioned random key may initiate login. Access key must never be embedded in desktop packages.
 - Single-worker, non-root backend Dockerfile, using the backend directory as its build context.
 
+- Desktop-side HTTPS transport and one-shot loopback client, rejecting non-TikTok authorization URLs and storing only origin-scoped opaque hosted session handles in the OS credential store. Not wired into the existing desktop UI or publisher.
+
 ## Required before any public endpoint
 - Replace the staging pilot key with per-device authenticated onboarding and abuse controls suitable for public users. Add edge request limits, security review and load tests.
 - Provision the staging persistent volume and encryption key; implement remote revoke/disconnect, expired-row cleanup, key rotation, retention/deletion policy and secure backup. The SQLite vault is deliberately single-replica; migrate to a scalable transactional store before multi-replica production use.
