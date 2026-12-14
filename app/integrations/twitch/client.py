@@ -71,5 +71,9 @@ class TwitchClient:
         for record in records:
             if (str(record.get("id")) == video_id and str(record.get("user_id")) == str(owner)
                     and record.get("type") == "archive" and record.get("viewable") == "public"):
+                if record.get("stream_id"):
+                    live = self._request("/streams", access, {"user_id": str(owner)}).get("data", [])
+                    if any(str(stream.get("id")) == str(record["stream_id"]) for stream in live):
+                        raise TwitchError("This broadcast is still live. Download it after the stream ends.")
                 return record
         raise TwitchError("This archive is not available as a public VOD owned by the connected account. Use Twitch Video Producer instead.")
