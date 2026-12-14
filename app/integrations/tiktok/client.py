@@ -6,6 +6,7 @@ from typing import Any
 import keyring
 from app.integrations.tiktok.auth import get_valid_access_token, TikTokOAuthError
 from app.publishing.queue import PublishingQueue, QueueError
+from app.services.media import probe_duration
 
 SERVICE = "VODRIFT-TikTok"
 API = "https://open.tiktokapis.com"
@@ -83,13 +84,16 @@ class TikTokClient:
                 raise TikTokError("Choose a privacy level returned by TikTok for this creator.")
             maximum = creator.get("max_video_post_duration_sec")
             if maximum is not None:
-                # Duration validation should be performed by the render/probe stage; TikTok remains authoritative.
-                pass
+                duration = probe_duration(video)
+                if duration is None or not math.isfinite(duration) or duration <= 0:
+                    raise TikTokError("Unable to verify clip duration. Install FFprobe before publishing.")
+                if duration > float(maximum):
+                    raise TikTokError("This clip exceeds the maximum duration allowed by TikTok.")
             size = video.stat().st_size
             if size <= 0:
                 raise TikTokError("The video file is empty.")
-            chunk_size = 10 * 1024 * 1024
-            chunks = math.ceil(size / chunk_size)
+            chunk_size = min(size, 10 * 1024 * 1024)
+            chunks = max(1, size // chunk_size)
             payload = {
                 "post_info": {
                     "title": item.get("caption", "")[:2200],
@@ -109,12 +113,14 @@ class TikTokClient:
             publish_id, upload_url = init.get("publish_id"), init.get("upload_url")
             if not publish_id or not upload_url:
                 raise TikTokError("TikTok did not return an upload URL and publish ID.")
-            self._upload_file(video, upload_url, chunk_size)
-            # Remain 'publishing' until status polling confirms the final state.
+            # Persist the remote ID before sending bytes so an interrupted upload can be reconciled.
             queue.set_publish_id(item_id, publish_id)
+            self._upload_file(video, upload_url, chunk_size)
             return publish_id
         except Exception as exc:
-            queue.mark_failed(item_id, str(exc))
+            # Once the remote operation exists, reconcile its status rather than risk a duplicate submission.
+            if not locals().get("publish_id"):
+                queue.mark_failed(item_id, str(exc))
             raise
 
     @staticmethod
@@ -123,7 +129,9 @@ class TikTokClient:
         with video.open("rb") as source:
             offset = 0
             while offset < size:
-                block = source.read(chunk_size)
+                remaining = size - offset
+                # TikTok expects the trailing remainder to be folded into the final chunk.
+                block = source.read(remaining if remaining < 2 * chunk_size else chunk_size)
                 if not block:
                     break
                 end = offset + len(block) - 1
