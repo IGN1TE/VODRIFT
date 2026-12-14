@@ -89,6 +89,41 @@ class PublishSchedulerTests(unittest.TestCase):
             self.assertIn("simulated", final["last_error"])
 
 
+    def test_upload_combines_trailing_bytes_into_last_chunk(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = Path(folder) / "clip.mp4"
+            video.write_bytes(b"0123456789abcdefg")
+            response = Mock()
+            response.status = 206
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=False)
+            with patch("app.integrations.tiktok.client.urllib.request.urlopen", return_value=response) as upload:
+                TikTokClient._upload_file(video, "https://upload.example/video", 6)
+            requests = [call.args[0] for call in upload.call_args_list]
+            self.assertEqual([len(request.data) for request in requests], [6, 11])
+            self.assertEqual(requests[-1].get_header("Content-range"), "bytes 6-16/17")
+
+    def test_upload_failure_retains_remote_publish_id(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            video = root / "clip.mp4"
+            video.write_bytes(b"video")
+            queue = PublishingQueue(root / "queue.sqlite3")
+            item_id = queue.enqueue(video)
+            queue.approve(item_id)
+            client = TikTokClient(access_token="test-token")
+            client.creator_info = Mock(return_value={"privacy_level_options": ["SELF_ONLY"]})
+            client._json_request = Mock(return_value={"data": {"publish_id": "remote-id", "upload_url": "https://upload.example/video"}})
+            client._upload_file = Mock(side_effect=TikTokError("temporary upload error"))
+            with self.assertRaises(TikTokError):
+                client.publish_approved(queue, item_id, "SELF_ONLY")
+            row = queue.list_items()[0]
+            self.assertEqual(row["publish_id"], "remote-id")
+            self.assertEqual(row["status"], "publishing")
+            payload = client._json_request.call_args.args[1]["source_info"]
+            self.assertEqual(payload["chunk_size"], 5)
+            self.assertEqual(payload["total_chunk_count"], 1)
+
     def test_upload_rejects_file_truncated_during_transfer(self):
         with tempfile.TemporaryDirectory() as folder:
             video = Path(folder) / "clip.mp4"
