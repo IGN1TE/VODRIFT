@@ -29,6 +29,7 @@ from app.services.ffmpeg_capture import FFmpegLiveCapture, LiveCaptureError, exp
 from app.integrations.obs_websocket import OBSWebSocketClient, OBSWebSocketError
 from app.integrations.twitch.auth import TwitchAuth, TwitchError, save_tokens, clear_tokens, load_tokens
 from app.integrations.twitch.client import TwitchClient
+from app.integrations.twitch.downloader import download_owned_archive, VodDownloadCancelled
 from app.integrations.tiktok.auth import (TikTokDesktopOAuth, TikTokOAuthError, save_app_credentials, load_app_credentials, load_token_bundle, clear_tokens as clear_tiktok_tokens)
 from app.engine.clipping import render_clip, ClipError, ffmpeg_available
 from app.engine.highlights import analyze_audio, analyze_with_speech, save_highlights
@@ -87,6 +88,31 @@ class FolderWatcherSignals(QObject):
 
 class LiveCaptureSignals(QObject):
     error = Signal(str)
+
+
+class TwitchDownloadWorker(QThread):
+    progress_download = Signal(object)
+    result_download = Signal(object)
+    failed_download = Signal(str)
+    cancelled_download = Signal()
+
+    def __init__(self, client_id, video_id, destination):
+        super().__init__()
+        self.client_id = client_id
+        self.video_id = video_id
+        self.destination = destination
+
+    def run(self):
+        try:
+            result = download_owned_archive(TwitchClient(self.client_id), self.video_id,
+                self.destination, on_progress=self.progress_download.emit,
+                cancelled=self.isInterruptionRequested)
+            self.result_download.emit(result)
+        except VodDownloadCancelled:
+            self.cancelled_download.emit()
+        except Exception as exc:
+            self.failed_download.emit(str(exc) if isinstance(exc, TwitchError) else
+                "Download could not finish: " + str(exc))
 
 
 class HighlightWorker(QThread):
@@ -341,6 +367,9 @@ class MainWindow(QMainWindow):
         self.twitch_vods: list[dict] = []
         self.highlight_worker: HighlightWorker | None = None
         self.twitch_vod_worker: TwitchVodWorker | None = None
+        self.twitch_download_worker = None
+        self._closing_download = False
+        self._download_vod_id = None
         self.import_worker: ImportWorker | None = None
         self._close_after_import = False
         self._close_after_twitch_fetch = False
@@ -668,6 +697,10 @@ class MainWindow(QMainWindow):
             actions.addWidget(button)
         actions.addStretch(1)
         tools.addWidget(self.download_action_button)
+        self.cancel_download_button = QPushButton("Cancel download")
+        self.cancel_download_button.setVisible(False)
+        self.cancel_download_button.clicked.connect(self._cancel_twitch_download)
+        tools.addWidget(self.cancel_download_button)
         layout.addWidget(self.library_actions)
 
         library_card = panel()
@@ -1589,7 +1622,7 @@ class MainWindow(QMainWindow):
         selected = self.table.selectionModel().selectedRows()
         self.library_actions.setVisible(bool(selected))
         vod = self.db.get_vod(int(self.table.item(selected[0].row(), 0).data(Qt.ItemDataRole.UserRole))) if selected and self.table.item(selected[0].row(), 0) else None
-        self.download_action_button.setEnabled(bool(vod and vod.get("external_id")))
+        self.download_action_button.setEnabled(bool(vod and vod.get("external_id")) and not (self.twitch_download_worker and self.twitch_download_worker.isRunning()))
 
     def refresh_library(self,*_):
         if not hasattr(self,"table"):return
@@ -1793,11 +1826,15 @@ class MainWindow(QMainWindow):
         dialog = QMessageBox(self)
         dialog.setWindowTitle("Get Twitch VOD")
         dialog.setText("Get the footage for: " + vod["title"])
-        dialog.setInformativeText("Open Twitch Video Producer, download this broadcast using its three-dot menu, then return here and attach the completed file. VODRIFT keeps its Twitch title and identity. Only attach footage you own or have permission to edit.")
+        dialog.setInformativeText("Experimental direct download works only for your own public archives. It uses an unofficial download engine and may fail. Use it only if permitted by Twitch and applicable rights. Alternatively, download through Video Producer and attach the completed file.")
+        automatic = dialog.addButton("Download automatically (beta)", QMessageBox.ButtonRole.ActionRole)
         producer = dialog.addButton("Open Video Producer", QMessageBox.ButtonRole.ActionRole)
         attach = dialog.addButton("Attach downloaded file", QMessageBox.ButtonRole.AcceptRole)
         dialog.addButton(QMessageBox.StandardButton.Cancel)
         dialog.exec()
+        if dialog.clickedButton() == automatic:
+            self._start_twitch_download(vod)
+            return
         if dialog.clickedButton() == producer:
             QDesktopServices.openUrl(QUrl("https://dashboard.twitch.tv/content/video-producer"))
             return
@@ -1819,6 +1856,74 @@ class MainWindow(QMainWindow):
         self.refresh_library()
         self.refresh_overview()
         QMessageBox.information(self, "VOD ready", "Footage linked. Select Find highlights, Create clip or Daily batch to continue.")
+
+    def _start_twitch_download(self, vod):
+        if self.twitch_download_worker and self.twitch_download_worker.isRunning():
+            QMessageBox.information(self, "Download running", "Only one VOD download can run at a time.")
+            return
+        client_id = self.twitch_client_id.text().strip()
+        if not client_id or not load_tokens()[0]:
+            QMessageBox.information(self, "Connect Twitch", "Connect your Twitch account first.")
+            return
+        self._download_vod_id = vod["id"]
+        folder = Path(self.settings.get("output_directory", str(Path.home() / "Videos" / "VODRIFT"))) / "Twitch archives"
+        worker = TwitchDownloadWorker(client_id, str(vod["external_id"]), folder)
+        self.twitch_download_worker = worker
+        worker.progress_download.connect(self._twitch_download_progress)
+        worker.result_download.connect(self._twitch_download_ready)
+        worker.failed_download.connect(self._twitch_download_failed)
+        worker.cancelled_download.connect(self._twitch_download_cancelled)
+        worker.finished.connect(self._twitch_download_finished)
+        self.download_action_button.setEnabled(False)
+        self.cancel_download_button.setEnabled(True)
+        self.cancel_download_button.setVisible(True)
+        self.statusBar().showMessage("Verifying Twitch archive ownership…")
+        worker.start()
+
+    def _cancel_twitch_download(self):
+        if self.twitch_download_worker and self.twitch_download_worker.isRunning():
+            self.twitch_download_worker.requestInterruption()
+            self.cancel_download_button.setEnabled(False)
+            self.statusBar().showMessage("Cancelling download safely…")
+
+    def _twitch_download_progress(self, progress):
+        done, total = progress["downloaded_bytes"], progress["total_bytes"]
+        speed, eta = progress.get("speed"), progress.get("eta")
+        message = f"Downloading VOD: {done / 1048576:.0f} MiB"
+        if total:
+            message += f" / {total / 1048576:.0f} MiB ({min(100, done * 100 / total):.0f}%)"
+        if speed:
+            message += f" · {speed / 1048576:.1f} MiB/s"
+        if eta is not None:
+            message += f" · {int(eta)}s remaining"
+        self.statusBar().showMessage(message)
+
+    def _twitch_download_ready(self, result):
+        source, duration = result
+        try:
+            self.db.attach_twitch_recording(self._download_vod_id, source, duration)
+        except Exception as exc:
+            self._twitch_download_failed("File saved at " + str(source) + ". Could not attach: " + str(exc))
+            return
+        self.refresh_library()
+        self.refresh_overview()
+        self.statusBar().showMessage("Twitch VOD downloaded and ready for clipping.", 10000)
+        if not self._closing_download:
+            QMessageBox.information(self, "VOD ready", "Download complete. The archive is now linked to its Twitch entry.")
+
+    def _twitch_download_failed(self, message):
+        self.statusBar().showMessage("Twitch download failed.", 10000)
+        if not self._closing_download:
+            QMessageBox.warning(self, "Twitch download failed", message + "\n\nYou can still use Twitch Video Producer and attach the downloaded file.")
+
+    def _twitch_download_cancelled(self):
+        self.statusBar().showMessage("Twitch download cancelled.", 10000)
+
+    def _twitch_download_finished(self):
+        self.cancel_download_button.setVisible(False)
+        self._sync_library_actions()
+        if self._closing_download:
+            self.close()
 
     def analyze_selected_vod(self):
         vod = self._selected_vod()
@@ -2039,6 +2144,11 @@ class MainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event):
+        if getattr(self, "twitch_download_worker", None) and self.twitch_download_worker.isRunning():
+            event.ignore()
+            self._closing_download = True
+            self._cancel_twitch_download()
+            return
         if getattr(self, "publish_timer", None):
             self.publish_timer.stop()
         if getattr(self, "tiktok_publish_worker", None) and self.tiktok_publish_worker.isRunning():
