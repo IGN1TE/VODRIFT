@@ -42,7 +42,7 @@ class TwitchClient:
             with urllib.request.urlopen(req, timeout=20) as response: return json.loads(response.read().decode())
         except Exception as exc: raise TwitchError(f"Could not refresh Twitch session: {exc}") from exc
 
-    def get_my_vods(self, limit: int = 20) -> list[dict[str, Any]]:
+    def get_my_vods(self, limit: int = 20, *, completed_only: bool = False) -> list[dict[str, Any]]:
         identity = self.validate()
         access, _ = load_tokens()
         user_id = identity.get("user_id")
@@ -56,6 +56,10 @@ class TwitchClient:
             results.extend(payload.get("data", []))
             cursor = payload.get("pagination", {}).get("cursor")
             if not cursor or not payload.get("data"): break
+        if completed_only:
+            live = self._request("/streams", access, {"user_id": str(user_id)}).get("data", [])
+            live_ids = {str(stream.get("id")) for stream in live}
+            results = [vod for vod in results if not vod.get("stream_id") or str(vod["stream_id"]) not in live_ids]
         return results
 
     def verify_owned_archive(self, video_id: str) -> dict[str, Any]:
