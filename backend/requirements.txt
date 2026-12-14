@@ -1,1 +1,2 @@
 cryptography>=46,<50
+gunicorn>=23,<27

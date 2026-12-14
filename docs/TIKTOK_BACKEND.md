@@ -28,9 +28,11 @@ separate browser-to-desktop handoff. Reusing desktop PKCE minimizes changes.
 - Fernet-encrypted SQLite token vault with hashed opaque session handles, 30-day absolute session limit, account-bound refresh, transactional refresh rotation and local session deletion.
 - Independent backend-only CI; no cryptography dependency added to Windows packaging.
 
+- Restricted staging HTTP API, encrypted persistent pairing grants, atomic one-time consumption, bounded requests and global issuance rate limit. Only approved pilot users with a separately provisioned random key may initiate login. Access key must never be embedded in desktop packages.
+- Single-worker, non-root backend Dockerfile, using the backend directory as its build context.
+
 ## Required before any public endpoint
-- Authenticated pairing protocol with random opaque handles, expiration, rate limits,
-  atomic single-use state across processes, and bounded request bodies.
+- Replace the staging pilot key with per-device authenticated onboarding and abuse controls suitable for public users. Add edge request limits, security review and load tests.
 - Provision the staging persistent volume and encryption key; implement remote revoke/disconnect, expired-row cleanup, key rotation, retention/deletion policy and secure backup. The SQLite vault is deliberately single-replica; migrate to a scalable transactional store before multi-replica production use.
 - Provider API proxy with strict route/parameter allowlist and creator-scoped access.
 - Per-post review and consent, creator identity, visibility, captions, interaction
