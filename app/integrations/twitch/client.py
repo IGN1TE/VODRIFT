@@ -42,7 +42,7 @@ class TwitchClient:
             with urllib.request.urlopen(req, timeout=20) as response: return json.loads(response.read().decode())
         except Exception as exc: raise TwitchError(f"Could not refresh Twitch session: {exc}") from exc
 
-    def get_my_vods(self, limit: int = 20) -> list[dict[str, Any]]:
+    def get_my_vods(self, limit: int = 20, *, completed_only: bool = False) -> list[dict[str, Any]]:
         identity = self.validate()
         access, _ = load_tokens()
         user_id = identity.get("user_id")
@@ -56,4 +56,28 @@ class TwitchClient:
             results.extend(payload.get("data", []))
             cursor = payload.get("pagination", {}).get("cursor")
             if not cursor or not payload.get("data"): break
+        if completed_only:
+            live = self._request("/streams", access, {"user_id": str(user_id)}).get("data", [])
+            live_ids = {str(stream.get("id")) for stream in live}
+            results = [vod for vod in results if not vod.get("stream_id") or str(vod["stream_id"]) not in live_ids]
         return results
+
+    def verify_owned_archive(self, video_id: str) -> dict[str, Any]:
+        """Verify current ownership and archive availability before acquisition."""
+        if not isinstance(video_id, str) or not video_id.isascii() or not video_id.isdecimal():
+            raise TwitchError("Invalid Twitch VOD ID.")
+        identity = self.validate()
+        access, _ = load_tokens()
+        owner = identity.get("user_id")
+        if not owner or not access:
+            raise TwitchError("Reconnect your Twitch account.")
+        records = self._request("/videos", access, {"id": video_id}).get("data", [])
+        for record in records:
+            if (str(record.get("id")) == video_id and str(record.get("user_id")) == str(owner)
+                    and record.get("type") == "archive" and record.get("viewable") == "public"):
+                if record.get("stream_id"):
+                    live = self._request("/streams", access, {"user_id": str(owner)}).get("data", [])
+                    if any(str(stream.get("id")) == str(record["stream_id"]) for stream in live):
+                        raise TwitchError("This broadcast is still live. Download it after the stream ends.")
+                return record
+        raise TwitchError("This archive is not available as a public VOD owned by the connected account. Use Twitch Video Producer instead.")

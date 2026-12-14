@@ -30,6 +30,44 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(vod["view_count"], 42)
             client.get_my_vods.assert_called_with(limit=50)
 
+    def test_attach_archive_retains_identity_and_survives_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = Database(root / "db.sqlite3")
+            vod = {"id": "12345", "title": "My broadcast", "duration": "2h"}
+            item_id = db.add_twitch_vod(vod)
+            path = root / "download.mp4"
+            path.write_bytes(b"sample footage")
+            self.assertEqual(db.attach_twitch_recording(item_id, path, 7100.0), item_id)
+            db.add_twitch_vod(vod)
+            db.add_vod(path.stem, path)
+            row = db.get_vod(item_id)
+            self.assertEqual(row["source"], "local")
+            self.assertEqual(row["external_id"], "12345")
+            self.assertEqual(row["title"], "My broadcast")
+            self.assertEqual(row["duration_seconds"], 7100.0)
+            self.assertEqual(row["file_path"], str(path.resolve()))
+            self.assertEqual(len(db.list_vods()), 1)
+
+    def test_attach_rejects_missing_empty_invalid_and_duplicate_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = Database(root / "db.sqlite3")
+            item_id = db.add_twitch_vod({"id": "1", "title": "Archive"})
+            path = root / "video.mp4"
+            with self.assertRaises(ValueError):
+                db.attach_twitch_recording(item_id, path, 10)
+            path.touch()
+            with self.assertRaises(ValueError):
+                db.attach_twitch_recording(item_id, path, 10)
+            path.write_bytes(b"sample")
+            with self.assertRaises(ValueError):
+                db.attach_twitch_recording(item_id, path, float("nan"))
+            db.add_vod("Existing", path, 10)
+            with self.assertRaises(ValueError):
+                db.attach_twitch_recording(item_id, path, 10)
+            self.assertEqual(db.get_vod(item_id)["source"], "twitch")
+
     def test_twitch_sync_rejects_unreasonable_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):

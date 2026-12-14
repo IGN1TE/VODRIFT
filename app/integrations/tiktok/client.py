@@ -4,8 +4,9 @@ import json, math, mimetypes, urllib.error, urllib.request
 from pathlib import Path
 from typing import Any
 import keyring
-from app.integrations.tiktok.auth import get_valid_access_token, TikTokOAuthError
+from app.integrations.tiktok.auth import get_valid_access_token, load_token_bundle, TikTokOAuthError
 from app.publishing.queue import PublishingQueue, QueueError
+from app.services.media import probe_duration
 
 SERVICE = "VODRIFT-TikTok"
 API = "https://open.tiktokapis.com"
@@ -28,14 +29,18 @@ def load_access_token() -> str | None:
     return keyring.get_password(SERVICE, "access_token")
 
 class TikTokClient:
-    def __init__(self, access_token: str | None = None):
+    def __init__(self, access_token: str | None = None, *, account_id: str = ""):
         # Explicit tokens remain supported for tests and controlled integrations.
         # Normal desktop use refreshes expired credentials and persists rotated tokens.
+        self.account_id = account_id
         if access_token:
             self.access_token = access_token
         else:
             try:
                 self.access_token = get_valid_access_token()
+                self.account_id = str(load_token_bundle().get("open_id") or "")
+                if not self.account_id:
+                    raise TikTokOAuthError("Reconnect TikTok to identify the authorized account.")
             except TikTokOAuthError as exc:
                 raise TikTokError(str(exc)) from exc
 
@@ -63,13 +68,15 @@ class TikTokClient:
         return result.get("data", {})
 
     def publish_approved(self, queue: PublishingQueue, item_id: int,
-                         privacy_level: str, *, allow_comments: bool = True,
-                         allow_duet: bool = True, allow_stitch: bool = True) -> str:
+                         privacy_level: str, *, allow_comments: bool = False,
+                         allow_duet: bool = False, allow_stitch: bool = False) -> str:
         """Upload and submit only an explicitly approved queue item."""
         items = {int(item["id"]): item for item in queue.list_items("approved")}
         if item_id not in items:
             raise QueueError("This clip has not been approved for publishing.")
         item = items[item_id]
+        if not self.account_id or item.get("tiktok_account_id") != self.account_id or item.get("tiktok_privacy") != privacy_level or not item.get("tiktok_consent_at"):
+            raise QueueError("Explicit TikTok authorization for this clip, account and privacy is required.")
         video = Path(item["video_path"])
         if not video.is_file():
             raise TikTokError("The approved video file is missing.")
@@ -83,13 +90,16 @@ class TikTokClient:
                 raise TikTokError("Choose a privacy level returned by TikTok for this creator.")
             maximum = creator.get("max_video_post_duration_sec")
             if maximum is not None:
-                # Duration validation should be performed by the render/probe stage; TikTok remains authoritative.
-                pass
+                duration = probe_duration(video)
+                if duration is None or not math.isfinite(duration) or duration <= 0:
+                    raise TikTokError("Unable to verify clip duration. Install FFprobe before publishing.")
+                if duration > float(maximum):
+                    raise TikTokError("This clip exceeds the maximum duration allowed by TikTok.")
             size = video.stat().st_size
             if size <= 0:
                 raise TikTokError("The video file is empty.")
-            chunk_size = 10 * 1024 * 1024
-            chunks = math.ceil(size / chunk_size)
+            chunk_size = min(size, 10 * 1024 * 1024)
+            chunks = max(1, size // chunk_size)
             payload = {
                 "post_info": {
                     "title": item.get("caption", "")[:2200],
@@ -109,12 +119,14 @@ class TikTokClient:
             publish_id, upload_url = init.get("publish_id"), init.get("upload_url")
             if not publish_id or not upload_url:
                 raise TikTokError("TikTok did not return an upload URL and publish ID.")
-            self._upload_file(video, upload_url, chunk_size)
-            # Remain 'publishing' until status polling confirms the final state.
+            # Persist the remote ID before sending bytes so an interrupted upload can be reconciled.
             queue.set_publish_id(item_id, publish_id)
+            self._upload_file(video, upload_url, chunk_size)
             return publish_id
         except Exception as exc:
-            queue.mark_failed(item_id, str(exc))
+            # Once the remote operation exists, reconcile its status rather than risk a duplicate submission.
+            if not locals().get("publish_id"):
+                queue.mark_failed(item_id, str(exc))
             raise
 
     @staticmethod
@@ -123,7 +135,9 @@ class TikTokClient:
         with video.open("rb") as source:
             offset = 0
             while offset < size:
-                block = source.read(chunk_size)
+                remaining = size - offset
+                # TikTok expects the trailing remainder to be folded into the final chunk.
+                block = source.read(remaining if remaining < 2 * chunk_size else chunk_size)
                 if not block:
                     break
                 end = offset + len(block) - 1
@@ -153,6 +167,8 @@ class TikTokClient:
         item = next((row for row in queue.list_items() if int(row["id"]) == item_id), None)
         if not item or item.get("status") != "publishing" or not item.get("publish_id"):
             raise QueueError("Queue item has no active TikTok publish operation.")
+        if not self.account_id or item.get("tiktok_account_id") != self.account_id:
+            raise QueueError("Connect the original TikTok account to check this post.")
         status = self.publish_status(item["publish_id"])
         state = str(status.get("status", "")).upper()
         if state == "PUBLISH_COMPLETE":

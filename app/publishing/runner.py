@@ -9,8 +9,10 @@ def submit_due_approved(queue: PublishingQueue, client: TikTokClient,
     """Submit due approved posts. Call periodically from a supervised background worker."""
     results = []
     for item in queue.due_approved(now):
+        if not item.get("tiktok_consent_at") or item.get("tiktok_account_id") != client.account_id or not item.get("tiktok_privacy"):
+            continue
         try:
-            publish_id = client.publish_approved(queue, int(item["id"]), privacy_level)
+            publish_id = client.publish_approved(queue, int(item["id"]), item["tiktok_privacy"])
             results.append({"queue_id": item["id"], "status": "publishing", "publish_id": publish_id})
         except Exception as exc:
             results.append({"queue_id": item["id"], "status": "failed", "error": str(exc)})
@@ -20,7 +22,7 @@ def reconcile_publishing(queue: PublishingQueue, client: TikTokClient) -> list[d
     """Poll TikTok for queue entries that have an outstanding publish ID."""
     results = []
     for item in queue.list_items("publishing"):
-        if not item.get("publish_id"):
+        if not item.get("publish_id") or item.get("tiktok_account_id") != client.account_id:
             continue
         try:
             status = client.sync_queue_status(queue, int(item["id"]))
