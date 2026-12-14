@@ -1858,8 +1858,8 @@ class MainWindow(QMainWindow):
         dialog = QMessageBox(self)
         dialog.setWindowTitle("Get Twitch VOD")
         dialog.setText("Get the footage for: " + vod["title"])
-        dialog.setInformativeText("Experimental direct download works only for your own public archives. It uses an unofficial download engine and may fail. Use it only if permitted by Twitch and applicable rights. Alternatively, download through Video Producer and attach the completed file.")
-        automatic = dialog.addButton("Download automatically (beta)", QMessageBox.ButtonRole.ActionRole)
+        dialog.setInformativeText("Experimental direct download works only for your own public archives. It uses an unofficial download engine and may fail. Use it only if permitted by Twitch and applicable rights. The direct option also prepares two clips for approval. Alternatively, download through Video Producer and attach the completed file.")
+        automatic = dialog.addButton("Download and prepare clips (beta)", QMessageBox.ButtonRole.ActionRole)
         producer = dialog.addButton("Open Video Producer", QMessageBox.ButtonRole.ActionRole)
         attach = dialog.addButton("Attach downloaded file", QMessageBox.ButtonRole.AcceptRole)
         dialog.addButton(QMessageBox.StandardButton.Cancel)
@@ -1980,7 +1980,7 @@ class MainWindow(QMainWindow):
             vod = self.db.get_vod(self._download_vod_id)
             if self._automatic_download and not self.settings.get("auto_twitch_enabled", False):
                 return
-            if vod and (self._automatic_download or self.settings.get("auto_twitch_enabled", False)):
+            if vod:
                 try:
                     self._queue_daily_batch(vod, automatic=True)
                 except Exception as exc:
@@ -2547,7 +2547,7 @@ class MainWindow(QMainWindow):
             return
         if any(worker and worker.isRunning() for worker in (self.twitch_download_worker, self.twitch_vod_worker)):
             return
-        if self.job_queue.list_jobs(("queued", "running", "paused")):
+        if self.job_queue.list_jobs(("queued", "running")):
             return
         self.fetch_twitch_vods(automatic=True)
 
@@ -2598,7 +2598,7 @@ class MainWindow(QMainWindow):
                         self._auto_attempted_ids.add(external_id)
                         self._start_twitch_download(item, automatic=True)
         except Exception as exc:
-            self.twitch_status.setText("Twitch VODs were fetched, but could not be saved to the library.")
+            self.twitch_status.setText("Twitch refresh or automatic clip preparation needs attention: " + str(exc))
             if not self._automatic_fetch:
                 QMessageBox.warning(self,"Could not save Twitch VODs",str(exc))
         finally:
@@ -2606,7 +2606,7 @@ class MainWindow(QMainWindow):
 
     def _twitch_vods_failed(self, message: str):
         self.twitch_refresh.setEnabled(True)
-        self.twitch_status.setText("Could not load Twitch VODs.")
+        self.twitch_status.setText("Could not load Twitch VODs: " + message)
         if not self._automatic_fetch:
             QMessageBox.warning(self,"Could not load Twitch VODs",message)
 
