@@ -27,6 +27,10 @@ class PublishingQueue:
                 last_error TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(publish_queue)")}
+            for name in ("tiktok_account_id", "tiktok_privacy", "tiktok_consent_at"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE publish_queue ADD COLUMN {name} TEXT")
 
     @contextmanager
     def _connect(self):
@@ -68,6 +72,19 @@ class PublishingQueue:
                 WHERE id=? AND status='pending_approval'""", (item_id,))
             if cur.rowcount != 1:
                 raise QueueError("Only a pending clip can be approved.")
+
+    def authorize_tiktok(self, item_id: int, account_id: str, privacy: str) -> None:
+        """Bind explicit upload consent to one approved clip, account and privacy setting."""
+        if not account_id or not privacy:
+            raise QueueError("TikTok account and privacy are required.")
+        with self._connect() as db:
+            cur = db.execute("""UPDATE publish_queue SET status='approved',
+                approved_at=COALESCE(approved_at,CURRENT_TIMESTAMP),
+                tiktok_account_id=?,tiktok_privacy=?,tiktok_consent_at=CURRENT_TIMESTAMP
+                WHERE id=? AND status IN ('pending_approval','approved')""",
+                (account_id, privacy, item_id))
+            if cur.rowcount != 1:
+                raise QueueError("Only a pending or approved clip can be authorized.")
 
     def reject(self, item_id: int) -> None:
         with self._connect() as db:
