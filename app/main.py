@@ -275,8 +275,6 @@ class TikTokPublishWorker(QThread):
             creator = client.creator_info()
             self.creator_info_ready.emit(creator)
             if self.mode == "cycle":
-                if self.privacy_level not in creator.get("privacy_level_options", []):
-                    raise ValueError("The selected TikTok privacy level is no longer available. Refresh creator settings.")
                 reconciled = reconcile_publishing(self.queue, client)
                 submitted = submit_due_approved(self.queue, client, self.privacy_level)
                 self.cycle_finished.emit({"reconciled": reconciled, "submitted": submitted})
@@ -387,6 +385,7 @@ class MainWindow(QMainWindow):
         self._automatic_download = False
         self._automatic_fetch = False
         self._auto_attempted_ids = set()
+        self._tiktok_creator_snapshot = None
         self.media_setup_worker = None
         media_tools_ready()
         self.import_worker: ImportWorker | None = None
@@ -1208,13 +1207,17 @@ class MainWindow(QMainWindow):
         add.clicked.connect(self.queue_two_clips)
         approve = QPushButton("Approve selected")
         approve.clicked.connect(self.approve_queue_item)
+        authorize = QPushButton("Authorize TikTok post")
+        authorize.clicked.connect(self.authorize_queue_item)
+        preview = QPushButton("Preview clip")
+        preview.clicked.connect(self.preview_queue_item)
         reject = QPushButton("Reject selected")
         reject.clicked.connect(self.reject_queue_item)
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.refresh_publish_queue)
         export_btn = QPushButton("Export approved clips")
         export_btn.clicked.connect(self.export_approved_clips)
-        for button in (add, approve, reject, refresh, export_btn):
+        for button in (add, approve, preview, authorize, reject, refresh, export_btn):
             actions.addWidget(button)
         actions.addStretch(1)
         queue_layout.addLayout(actions)
@@ -1251,7 +1254,7 @@ class MainWindow(QMainWindow):
         privacy_wrapper.setLayout(privacy_row)
         api_controls_form.addRow("TikTok privacy", privacy_wrapper)
         self.auto_publish_checkbox = QCheckBox(
-            "Automatically submit approved clips at their scheduled time (app must stay open)"
+            "Automatically submit individually authorized TikTok posts (app must stay open)"
         )
         self.auto_publish_checkbox.setChecked(bool(self.settings.get("auto_publish_enabled", False)))
         self.auto_publish_checkbox.toggled.connect(self._auto_publish_toggled)
@@ -1300,6 +1303,7 @@ class MainWindow(QMainWindow):
     def _tiktok_creator_info_ready(self, creator):
         if not hasattr(self, "tiktok_privacy_level"):
             return
+        self._tiktok_creator_snapshot = (str(load_token_bundle().get("open_id") or ""), creator)
         options = creator.get("privacy_level_options", [])
         saved = self.settings.get("tiktok_privacy_level", "")
         self.tiktok_privacy_level.blockSignals(True)
@@ -1349,12 +1353,12 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "auto_publish_checkbox") or not self.auto_publish_checkbox.isChecked():
             return
         privacy = self.tiktok_privacy_level.currentData()
-        if not privacy or not load_token_bundle().get("refresh_token"):
+        if not load_token_bundle().get("refresh_token"):
             self.publish_scheduler_status.setText("Scheduler paused: connect TikTok and select a valid privacy level.")
             return
         if self.tiktok_publish_worker and self.tiktok_publish_worker.isRunning():
             return
-        self.tiktok_publish_worker = TikTokPublishWorker(self.publish_queue, mode="cycle", privacy_level=str(privacy))
+        self.tiktok_publish_worker = TikTokPublishWorker(self.publish_queue, mode="cycle", privacy_level=str(privacy or ""))
         self.tiktok_publish_worker.creator_info_ready.connect(self._tiktok_creator_info_ready)
         self.tiktok_publish_worker.cycle_finished.connect(self._tiktok_publish_cycle_finished)
         self.tiktok_publish_worker.failed.connect(self._tiktok_publish_failed)
@@ -1421,6 +1425,7 @@ class MainWindow(QMainWindow):
 
     def _tiktok_connected(self, tokens):
         self.tiktok_client_secret.clear()
+        self._tiktok_creator_snapshot = None
         self.refresh_tiktok_status()
         QMessageBox.information(self, "TikTok connected",
                                 "Your TikTok account is connected securely. VODRIFT will still require approval for every post.")
@@ -1430,6 +1435,10 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "TikTok connection failed", message)
 
     def disconnect_tiktok(self):
+        if self.tiktok_publish_worker and self.tiktok_publish_worker.isRunning():
+            QMessageBox.information(self, "Publishing active", "Wait for the current publishing check to finish before disconnecting.")
+            return
+        self._tiktok_creator_snapshot = None
         clear_tiktok_tokens()
         self.refresh_tiktok_status()
         self.publish_status.setText("TikTok disconnected. Queued clips and approval states were not changed.")
@@ -1503,6 +1512,49 @@ class MainWindow(QMainWindow):
             self.publish_queue.approve(item_id)
             self.refresh_publish_queue()
         except QueueError as exc: QMessageBox.warning(self,"Approval failed",str(exc))
+
+    def preview_queue_item(self):
+        item_id = self._selected_queue_id()
+        item = next((row for row in self.publish_queue.list_items() if row["id"] == item_id), None)
+        if not item or not Path(item["video_path"]).is_file():
+            QMessageBox.information(self, "Preview unavailable", "Select an existing rendered clip first.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(item["video_path"]))
+
+    def authorize_queue_item(self):
+        item_id = self._selected_queue_id()
+        item = next((row for row in self.publish_queue.list_items() if row["id"] == item_id), None)
+        if not item or item["status"] not in {"pending_approval", "approved"} or not item.get("scheduled_at"):
+            QMessageBox.information(self, "Select scheduled clip", "Select a pending or approved scheduled clip.")
+            return
+        snapshot = self._tiktok_creator_snapshot
+        account_id = str(load_token_bundle().get("open_id") or "")
+        if not account_id or not snapshot or snapshot[0] != account_id:
+            QMessageBox.information(self, "Load TikTok creator settings", "Connect TikTok and load creator settings before authorizing each post.")
+            return
+        creator = snapshot[1]
+        options = [str(value) for value in creator.get("privacy_level_options", [])]
+        nickname = creator.get("creator_nickname") or creator.get("creator_username")
+        if not options or not nickname:
+            QMessageBox.information(self, "Creator unavailable", "TikTok did not return the account name or privacy options.")
+            return
+        privacy, accepted = QInputDialog.getItem(self, "Choose visibility", "Select a privacy level for this post:",
+            ["Choose visibility…"] + options, 0, False)
+        if not accepted or privacy not in options:
+            return
+        confirmation = (
+            f"Account: {nickname}\nVideo: {Path(item['video_path']).name}\n"
+            f"Caption: {item.get('caption') or '(none)'}\nScheduled: {item['scheduled_at']}\n"
+            f"Visibility: {privacy}\nComments, duet and stitch: disabled.\n\n"
+            "Confirm that you reviewed the video, have the rights to publish it, and consent to VODRIFT uploading this exact clip to the displayed account at the scheduled time. TikTok's terms and content rules apply."
+        )
+        if QMessageBox.question(self, "Authorize TikTok upload", confirmation) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.publish_queue.authorize_tiktok(item_id, account_id, privacy)
+            self.refresh_publish_queue()
+        except QueueError as exc:
+            QMessageBox.warning(self, "Authorization failed", str(exc))
 
     def reject_queue_item(self):
         item_id=self._selected_queue_id()
