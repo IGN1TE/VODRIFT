@@ -153,6 +153,12 @@ def refresh_access_token(client_key: str, client_secret: str,
         "grant_type": "refresh_token",
         "refresh_token": refresh,
     }, opener=opener)
+    # TikTok refresh responses may omit unchanged identity or scopes.
+    for field in ("open_id", "scope"):
+        if field not in result and bundle.get(field):
+            result[field] = bundle[field]
+    if "video.publish" not in str(result.get("scope", "")).replace(" ", ",").split(","):
+        raise TikTokOAuthError("TikTok video.publish permission is missing. Reconnect and grant the required scope.")
     save_token_bundle(result)
     return str(result["access_token"])
 
@@ -167,6 +173,8 @@ def get_valid_access_token(*, client_key: str | None = None,
         raise TikTokOAuthError("Configure your TikTok Client Key and Client Secret first.")
     bundle = load_token_bundle()
     access = bundle.get("access_token")
+    if access and "video.publish" not in str(bundle.get("scope", "")).replace(" ", ",").split(","):
+        raise TikTokOAuthError("TikTok video.publish permission is missing. Reconnect and grant the required scope.")
     if not access:
         raise TikTokOAuthError("TikTok is not connected. Authorize your account first.")
     try:
@@ -276,6 +284,10 @@ class TikTokDesktopOAuth:
                 "redirect_uri": self.redirect_uri,
                 "code_verifier": self.code_verifier,
             }, opener=opener)
+            granted = set(str(result.get("scope", "")).replace(" ", ",").split(","))
+            requested = set(self.scopes.replace(" ", ",").split(","))
+            if not requested.issubset(granted):
+                raise TikTokOAuthError("TikTok did not grant all required permissions. Reconnect and approve video publishing.")
             save_token_bundle(result)
             return result
         finally:
