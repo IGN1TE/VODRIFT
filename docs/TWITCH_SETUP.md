@@ -31,7 +31,7 @@ A developer running VODRIFT from source can set `VODRIFT_TWITCH_CLIENT_ID` in th
 
 ## Important VOD access limitation
 
-The Twitch Helix Get Videos endpoint returns VOD metadata and the Twitch watch URL; it is not a general-purpose VOD file download API. VODRIFT imports Twitch VOD references, not video bytes. To edit an archive, obtain a local recording through Twitch's supported creator download/export options, then import that file into VODRIFT. The clipping engine processes local files.
+The Twitch Helix Get Videos endpoint returns VOD metadata and the Twitch watch URL; it is not a general-purpose VOD file download API. VODRIFT imports Twitch VOD references, not video bytes. To edit an archive, select its entry in VOD Library and choose **Get Twitch VOD**. Open Twitch Video Producer, download your own broadcast using its three-dot menu, then select **Attach downloaded file** for the same entry. VODRIFT checks the local file with FFprobe and preserves its Twitch title and identity on future refreshes. The clipping engine processes local files. This is a guided creator download, not an automatic full-VOD downloader; no undocumented Twitch endpoints are used.
 
 ## Troubleshooting
 
