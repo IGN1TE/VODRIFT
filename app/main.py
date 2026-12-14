@@ -23,6 +23,7 @@ from app.services.job_worker import JobWorker
 from app.services.folder_watcher import FolderWatcher
 from app.services.job_handlers import daily_clip_pipeline_handler, manual_clip_render_handler
 from app.services.media import VIDEO_SUFFIXES, probe_duration, validate_clip_range
+from app.services.media_setup import media_tools_ready, install_media_tools
 from app.services.output_paths import unique_output_path
 from app.services.live_capture import RollingCaptureBuffer
 from app.services.ffmpeg_capture import FFmpegLiveCapture, LiveCaptureError, export_saved_moment
@@ -88,6 +89,18 @@ class FolderWatcherSignals(QObject):
 
 class LiveCaptureSignals(QObject):
     error = Signal(str)
+
+
+class MediaSetupWorker(QThread):
+    setup_ready = Signal()
+    setup_failed = Signal(str)
+
+    def run(self):
+        try:
+            install_media_tools()
+            self.setup_ready.emit()
+        except Exception as exc:
+            self.setup_failed.emit(str(exc))
 
 
 class TwitchDownloadWorker(QThread):
@@ -373,6 +386,8 @@ class MainWindow(QMainWindow):
         self._automatic_download = False
         self._automatic_fetch = False
         self._auto_attempted_ids = set()
+        self.media_setup_worker = None
+        media_tools_ready()
         self.import_worker: ImportWorker | None = None
         self._close_after_import = False
         self._close_after_twitch_fetch = False
@@ -765,6 +780,10 @@ class MainWindow(QMainWindow):
         self.auto_twitch_checkbox.setChecked(bool(self.settings.get("auto_twitch_enabled", False)))
         self.auto_twitch_checkbox.toggled.connect(self._toggle_auto_twitch)
         layout.addWidget(self.auto_twitch_checkbox)
+        self.media_setup_button = QPushButton('Install FFmpeg / FFprobe' if not media_tools_ready() else 'Media tools ready')
+        self.media_setup_button.setEnabled(not media_tools_ready())
+        self.media_setup_button.clicked.connect(self._start_media_setup)
+        layout.addWidget(self.media_setup_button)
         self.twitch_status=QLabel("Not connected"); self.twitch_status.setObjectName("muted"); layout.addWidget(self.twitch_status)
         self.twitch_table=QTableWidget(0,4); self.twitch_table.setHorizontalHeaderLabels(["Title","Created","Duration","Views"])
         self.twitch_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -1869,7 +1888,36 @@ class MainWindow(QMainWindow):
         self.refresh_overview()
         QMessageBox.information(self, "VOD ready", "Footage linked. Select Find highlights, Create clip or Daily batch to continue.")
 
+    def _start_media_setup(self):
+        if self.media_setup_worker and self.media_setup_worker.isRunning():
+            return
+        if QMessageBox.question(self, 'Install media tools', 'Install the FFmpeg package through Windows Package Manager? This downloads third-party software and requires an internet connection.') != QMessageBox.StandardButton.Yes:
+            return
+        self.media_setup_button.setEnabled(False)
+        self.media_setup_button.setText('Installing media tools…')
+        self.media_setup_worker = MediaSetupWorker()
+        self.media_setup_worker.setup_ready.connect(self._media_setup_ready)
+        self.media_setup_worker.setup_failed.connect(self._media_setup_failed)
+        self.media_setup_worker.start()
+
+    def _media_setup_ready(self):
+        self.media_setup_button.setText('Media tools ready')
+        self.statusBar().showMessage('FFmpeg and FFprobe installed and detected.', 10000)
+        self._auto_attempted_ids.clear()
+        self._tick_auto_twitch()
+
+    def _media_setup_failed(self, message):
+        self.media_setup_button.setEnabled(True)
+        self.media_setup_button.setText('Install FFmpeg / FFprobe')
+        QMessageBox.warning(self, 'Media setup failed', message)
+
     def _start_twitch_download(self, vod, *, automatic=False):
+        if not media_tools_ready():
+            if automatic:
+                self.twitch_status.setText('Automatic acquisition paused: install FFmpeg / FFprobe on the Twitch page.')
+            else:
+                self._start_media_setup()
+            return
         if self.twitch_download_worker and self.twitch_download_worker.isRunning():
             QMessageBox.information(self, "Download running", "Only one VOD download can run at a time.")
             return
@@ -1993,6 +2041,8 @@ class MainWindow(QMainWindow):
         source = Path(vod["file_path"])
         if not source.is_file():
             raise ValueError("Source footage is missing.")
+        if not media_tools_ready():
+            raise ValueError('Install FFmpeg / FFprobe from the Twitch page first.')
         if any(j["kind"] == "daily_clip_pipeline" and (j.get("payload") or {}).get("vod_id") == vod["id"] and j["status"] in {"queued", "running", "paused", "completed"} for j in self.job_queue.list_jobs()):
             return
         timezone = self.settings.get("posting_timezone", "UTC")
@@ -2192,6 +2242,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if getattr(self, "twitch_auto_timer", None):
             self.twitch_auto_timer.stop()
+        if self.media_setup_worker and self.media_setup_worker.isRunning():
+            event.ignore()
+            self.statusBar().showMessage('Media tool installation is still running.')
+            return
         if getattr(self, "twitch_download_worker", None) and self.twitch_download_worker.isRunning():
             event.ignore()
             self._closing_download = True
@@ -2478,6 +2532,9 @@ class MainWindow(QMainWindow):
 
     def _tick_auto_twitch(self):
         if not self.settings.get("auto_twitch_enabled", False) or not load_tokens()[0]:
+            return
+        if not media_tools_ready():
+            self.twitch_status.setText('Automatic acquisition paused: install FFmpeg / FFprobe.')
             return
         if any(worker and worker.isRunning() for worker in (self.twitch_download_worker, self.twitch_vod_worker)):
             return
