@@ -189,14 +189,15 @@ class TwitchVodWorker(QThread):
     finished_vods = Signal(object)
     failed_vods = Signal(str)
 
-    def __init__(self, client_id: str):
+    def __init__(self, client_id: str, *, completed_only=False):
         super().__init__()
         self.client_id = client_id
+        self.completed_only = completed_only
 
     def run(self):
         try:
             client = TwitchClient(self.client_id)
-            self.finished_vods.emit(client.get_my_vods(limit=100))
+            self.finished_vods.emit(client.get_my_vods(limit=100, completed_only=self.completed_only))
         except Exception as exc:
             self.failed_vods.emit(str(exc))
 
@@ -1886,6 +1887,12 @@ class MainWindow(QMainWindow):
             return
         self.refresh_library()
         self.refresh_overview()
+        if self.settings.get("auto_twitch_enabled", False):
+            try:
+                self._queue_daily_batch(self.db.get_vod(vod["id"]), automatic=True)
+                return
+            except Exception as exc:
+                self.statusBar().showMessage("Automatic clip preparation needs attention: " + str(exc))
         QMessageBox.information(self, "VOD ready", "Footage linked. Select Find highlights, Create clip or Daily batch to continue.")
 
     def _start_media_setup(self):
@@ -1982,7 +1989,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "VOD ready", "Download complete. The archive is now linked to its Twitch entry.")
 
     def _twitch_download_failed(self, message):
-        self.statusBar().showMessage("Twitch download failed.", 10000)
+        self.statusBar().showMessage("Twitch download failed: " + message, 10000)
+        if self._automatic_download:
+            self.twitch_status.setText("Automatic download failed. Use Get Twitch VOD to retry or attach a creator download.")
         if not self._closing_download and not self._automatic_download:
             QMessageBox.warning(self, "Twitch download failed", message + "\n\nYou can still use Twitch Video Producer and attach the downloaded file.")
 
@@ -2207,7 +2216,7 @@ class MainWindow(QMainWindow):
             job = payload.get("job", {})
             error = payload.get("error", "Unknown background job error")
             self.statusBar().showMessage(f"Job #{job.get('id', '?')} failed.")
-            if not self._close_after_jobs:
+            if not self._close_after_jobs and not (job.get("payload") or {}).get("automatic"):
                 if job.get("kind") == "manual_clip_render":
                     render_kind = (job.get("payload") or {}).get("kind", "clip")
                     title = "Vertical render failed" if render_kind == "vertical" else "Clip failed"
@@ -2553,7 +2562,7 @@ class MainWindow(QMainWindow):
         save_settings(self.settings)
         self.twitch_refresh.setEnabled(False)
         self.twitch_status.setText("Contacting Twitch and loading archived VODs…")
-        self.twitch_vod_worker=TwitchVodWorker(client_id)
+        self.twitch_vod_worker=TwitchVodWorker(client_id, completed_only=automatic)
         self.twitch_vod_worker.finished_vods.connect(self._twitch_vods_ready)
         self.twitch_vod_worker.failed_vods.connect(self._twitch_vods_failed)
         self.twitch_vod_worker.start()
