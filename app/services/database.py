@@ -81,7 +81,8 @@ class Database:
         with self.connect() as db:
             db.execute("""INSERT INTO vods(title,file_path,duration_seconds,file_size,source)
                 VALUES(?,?,?,?, 'local') ON CONFLICT(file_path) DO UPDATE SET
-                title=excluded.title,duration_seconds=excluded.duration_seconds,file_size=excluded.file_size""",
+                title=CASE WHEN vods.external_id IS NULL THEN excluded.title ELSE vods.title END,
+                duration_seconds=COALESCE(excluded.duration_seconds,vods.duration_seconds),file_size=excluded.file_size""",
                 (title.strip() or path.stem, str(path), duration_seconds, size))
             return int(db.execute("SELECT id FROM vods WHERE file_path=?", (str(path),)).fetchone()["id"])
 
@@ -95,7 +96,7 @@ class Database:
                  created_at,language,view_count,broadcaster_name)
                 VALUES(?,?,?,'twitch',?,?,?,?,?,?,?)
                 ON CONFLICT(external_id) WHERE external_id IS NOT NULL DO UPDATE SET
-                title=excluded.title,duration_seconds=COALESCE(excluded.duration_seconds,vods.duration_seconds),
+                title=excluded.title,duration_seconds=CASE WHEN vods.source='local' THEN vods.duration_seconds ELSE COALESCE(excluded.duration_seconds,vods.duration_seconds) END,
                 video_url=excluded.video_url,
                 thumbnail_url=excluded.thumbnail_url,created_at=excluded.created_at,
                 language=excluded.language,view_count=excluded.view_count,
@@ -104,6 +105,28 @@ class Database:
                  vod.get("url"), vod.get("thumbnail_url"), vod.get("created_at"),
                  vod.get("language"), vod.get("view_count"), vod.get("user_name")))
             return int(db.execute("SELECT id FROM vods WHERE external_id=?", (external_id,)).fetchone()["id"])
+
+
+    def attach_twitch_recording(self, item_id: int, file_path: Path, duration_seconds: float) -> int:
+        """Link a verified local archive to the existing Twitch entry, retaining its identity."""
+        import math
+        from app.services.media import is_video_file
+        path = Path(file_path).expanduser().resolve()
+        if not is_video_file(path) or path.stat().st_size <= 0:
+            raise ValueError("Select a completed local video download.")
+        if not math.isfinite(duration_seconds) or duration_seconds <= 0:
+            raise ValueError("The downloaded video could not be verified. Check FFprobe and the file.")
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM vods WHERE id=?", (item_id,)).fetchone()
+            if not row or not row["external_id"]:
+                raise ValueError("Select a Twitch archive first.")
+            existing = db.execute("SELECT id FROM vods WHERE file_path=? AND id<>?", (str(path), item_id)).fetchone()
+            if existing:
+                raise ValueError("This file is already in the library. Use that local entry, or remove its library entry before linking.")
+            db.execute("""UPDATE vods SET file_path=?,source='local',file_size=?,
+                duration_seconds=? WHERE id=?""",
+                (str(path), path.stat().st_size, duration_seconds, item_id))
+        return item_id
 
     def update_vod_metadata(self, item_id: int, **fields) -> None:
         allowed = {"title", "created_at", "language", "view_count", "broadcaster_name",
