@@ -651,6 +651,8 @@ class MainWindow(QMainWindow):
         history.clicked.connect(self.show_processing_history)
         open_btn = QPushButton("Open source")
         open_btn.clicked.connect(self.open_selected)
+        self.download_action_button = QPushButton("Get Twitch VOD")
+        self.download_action_button.clicked.connect(self._get_twitch_recording)
         self.clip_action_button = QPushButton("Create clip")
         self.clip_action_button.setObjectName("primary")
         self.clip_action_button.clicked.connect(self.create_clip_from_selection)
@@ -665,6 +667,7 @@ class MainWindow(QMainWindow):
         for button in (self.clip_action_button, self.vertical_action_button, analyze, batch, open_btn, history, remove):
             actions.addWidget(button)
         actions.addStretch(1)
+        tools.addWidget(self.download_action_button)
         layout.addWidget(self.library_actions)
 
         library_card = panel()
@@ -1583,7 +1586,10 @@ class MainWindow(QMainWindow):
         access,_=load_tokens(); self.stat_twitch.value_label.setText("Connected" if access else "Not connected")
 
     def _sync_library_actions(self):
-        self.library_actions.setVisible(bool(self.table.selectionModel().selectedRows()))
+        selected = self.table.selectionModel().selectedRows()
+        self.library_actions.setVisible(bool(selected))
+        vod = self.db.get_vod(int(self.table.item(selected[0].row(), 0).data(Qt.ItemDataRole.UserRole))) if selected and self.table.item(selected[0].row(), 0) else None
+        self.download_action_button.setEnabled(bool(vod and vod.get("external_id")))
 
     def refresh_library(self,*_):
         if not hasattr(self,"table"):return
@@ -1777,13 +1783,50 @@ class MainWindow(QMainWindow):
         if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
         else:QMessageBox.warning(self,"File not found","This recording has moved or is no longer available.")
 
+
+    def _get_twitch_recording(self, vod=None):
+        if not isinstance(vod, dict):
+            vod = self._selected_vod()
+        if not vod or not vod.get("external_id"):
+            QMessageBox.information(self, "Select Twitch VOD", "Choose an archived Twitch broadcast first.")
+            return
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Get Twitch VOD")
+        dialog.setText("Get the footage for: " + vod["title"])
+        dialog.setInformativeText("Open Twitch Video Producer, download this broadcast using its three-dot menu, then return here and attach the completed file. VODRIFT keeps its Twitch title and identity. Only attach footage you own or have permission to edit.")
+        producer = dialog.addButton("Open Video Producer", QMessageBox.ButtonRole.ActionRole)
+        attach = dialog.addButton("Attach downloaded file", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.exec()
+        if dialog.clickedButton() == producer:
+            QDesktopServices.openUrl(QUrl("https://dashboard.twitch.tv/content/video-producer"))
+            return
+        if dialog.clickedButton() != attach:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Choose the completed VOD download",
+            str(Path.home() / "Downloads"), "Video files (" + " ".join("*" + x for x in sorted(VIDEO_SUFFIXES)) + ")")
+        if not path:
+            return
+        try:
+            source = Path(path)
+            duration = probe_duration(source)
+            if duration is None:
+                raise ValueError("Cannot verify this video. Make sure the download is finished and FFprobe is installed.")
+            self.db.attach_twitch_recording(vod["id"], source, duration)
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not attach VOD", str(exc))
+            return
+        self.refresh_library()
+        self.refresh_overview()
+        QMessageBox.information(self, "VOD ready", "Footage linked. Select Find highlights, Create clip or Daily batch to continue.")
+
     def analyze_selected_vod(self):
         vod = self._selected_vod()
         if not vod:
             QMessageBox.information(self, "Select a VOD", "Choose a local recording in the library first.")
             return
         if vod.get("source") != "local":
-            QMessageBox.information(self, "Local file required", "Import a local video file before analyzing it.")
+            self._get_twitch_recording(vod)
             return
         source = Path(vod["file_path"])
         if not source.is_file():
@@ -1808,8 +1851,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Select a VOD", "Choose a local recording in the library first.")
             return
         if vod.get("source") != "local":
-            QMessageBox.information(self, "Local file required",
-                                    "Twitch entries are references. Import an authorized local recording first.")
+            self._get_twitch_recording(vod)
             return
         source = Path(vod["file_path"])
         if not source.is_file():
@@ -2126,7 +2168,7 @@ class MainWindow(QMainWindow):
         if not vod:
             QMessageBox.information(self,"Select a VOD","Choose a local recording in the library first."); return
         if vod.get("source")!="local":
-            QMessageBox.information(self,"Local file required","This Twitch entry is metadata only. Download or obtain the VOD file through an authorized method, then import the local file before clipping."); return
+            self._get_twitch_recording(vod); return
         source=Path(vod["file_path"])
         if not source.is_file():
             QMessageBox.warning(self,"File not found","The local recording is no longer at its saved location."); return
@@ -2149,7 +2191,7 @@ class MainWindow(QMainWindow):
         if not vod:
             QMessageBox.information(self,"Select a VOD","Choose a local recording in the library first."); return
         if vod.get("source")!="local":
-            QMessageBox.information(self,"Local file required","Import the authorized local video file before rendering a vertical clip."); return
+            self._get_twitch_recording(vod); return
         source=Path(vod["file_path"])
         if not source.is_file():
             QMessageBox.warning(self,"File not found","The local recording is no longer at its saved location."); return
