@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re, sys, webbrowser, threading, json
 from dataclasses import asdict
-from datetime import date, time, datetime
+from datetime import date, time, datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import urlencode
@@ -370,6 +370,9 @@ class MainWindow(QMainWindow):
         self.twitch_download_worker = None
         self._closing_download = False
         self._download_vod_id = None
+        self._automatic_download = False
+        self._automatic_fetch = False
+        self._auto_attempted_ids = set()
         self.import_worker: ImportWorker | None = None
         self._close_after_import = False
         self._close_after_twitch_fetch = False
@@ -432,6 +435,11 @@ class MainWindow(QMainWindow):
         self.show_page(0)
         self.job_worker.start()
         self.job_refresh_timer.start()
+        self.twitch_auto_timer = QTimer(self)
+        self.twitch_auto_timer.setInterval(300_000)
+        self.twitch_auto_timer.timeout.connect(self._tick_auto_twitch)
+        self.twitch_auto_timer.start()
+        QTimer.singleShot(1000, self._tick_auto_twitch)
 
     def _apply_theme(self, theme_name: str):
         app = QApplication.instance()
@@ -753,6 +761,10 @@ class MainWindow(QMainWindow):
         self.twitch_refresh=QPushButton("Refresh VODs"); self.twitch_refresh.clicked.connect(self.fetch_twitch_vods)
         actions.addWidget(self.twitch_connect); actions.addWidget(self.twitch_disconnect); actions.addWidget(self.twitch_refresh); actions.addStretch(1)
         layout.addWidget(card); layout.addLayout(actions)
+        self.auto_twitch_checkbox = QCheckBox("Automatically download the newest completed public archive and prepare two clips (beta)")
+        self.auto_twitch_checkbox.setChecked(bool(self.settings.get("auto_twitch_enabled", False)))
+        self.auto_twitch_checkbox.toggled.connect(self._toggle_auto_twitch)
+        layout.addWidget(self.auto_twitch_checkbox)
         self.twitch_status=QLabel("Not connected"); self.twitch_status.setObjectName("muted"); layout.addWidget(self.twitch_status)
         self.twitch_table=QTableWidget(0,4); self.twitch_table.setHorizontalHeaderLabels(["Title","Created","Duration","Views"])
         self.twitch_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -1857,7 +1869,7 @@ class MainWindow(QMainWindow):
         self.refresh_overview()
         QMessageBox.information(self, "VOD ready", "Footage linked. Select Find highlights, Create clip or Daily batch to continue.")
 
-    def _start_twitch_download(self, vod):
+    def _start_twitch_download(self, vod, *, automatic=False):
         if self.twitch_download_worker and self.twitch_download_worker.isRunning():
             QMessageBox.information(self, "Download running", "Only one VOD download can run at a time.")
             return
@@ -1866,6 +1878,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Connect Twitch", "Connect your Twitch account first.")
             return
         self._download_vod_id = vod["id"]
+        self._automatic_download = automatic
         folder = Path(self.settings.get("output_directory", str(Path.home() / "Videos" / "VODRIFT"))) / "Twitch archives"
         worker = TwitchDownloadWorker(client_id, str(vod["external_id"]), folder)
         self.twitch_download_worker = worker
@@ -1909,11 +1922,20 @@ class MainWindow(QMainWindow):
         self.refresh_overview()
         self.statusBar().showMessage("Twitch VOD downloaded and ready for clipping.", 10000)
         if not self._closing_download:
-            QMessageBox.information(self, "VOD ready", "Download complete. The archive is now linked to its Twitch entry.")
+            vod = self.db.get_vod(self._download_vod_id)
+            if self._automatic_download and not self.settings.get("auto_twitch_enabled", False):
+                return
+            if vod and (self._automatic_download or self.settings.get("auto_twitch_enabled", False)):
+                try:
+                    self._queue_daily_batch(vod, automatic=True)
+                except Exception as exc:
+                    self.statusBar().showMessage("Automatic clip preparation needs attention: " + str(exc))
+            else:
+                QMessageBox.information(self, "VOD ready", "Download complete. The archive is now linked to its Twitch entry.")
 
     def _twitch_download_failed(self, message):
         self.statusBar().showMessage("Twitch download failed.", 10000)
-        if not self._closing_download:
+        if not self._closing_download and not self._automatic_download:
             QMessageBox.warning(self, "Twitch download failed", message + "\n\nYou can still use Twitch Video Producer and attach the downloaded file.")
 
     def _twitch_download_cancelled(self):
@@ -1962,14 +1984,38 @@ class MainWindow(QMainWindow):
         if not source.is_file():
             QMessageBox.warning(self, "File not found", "The selected recording is no longer available.")
             return
+        try:
+            self._queue_daily_batch(vod)
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not queue pipeline", str(exc))
+
+    def _queue_daily_batch(self, vod, *, automatic=False):
+        source = Path(vod["file_path"])
+        if not source.is_file():
+            raise ValueError("Source footage is missing.")
+        if any(j["kind"] == "daily_clip_pipeline" and (j.get("payload") or {}).get("vod_id") == vod["id"] and j["status"] in {"queued", "running", "paused", "completed"} for j in self.job_queue.list_jobs()):
+            return
         timezone = self.settings.get("posting_timezone", "UTC")
         try:
             first = time.fromisoformat(self.settings.get("posting_time_1", "12:00"))
             second = time.fromisoformat(self.settings.get("posting_time_2", "18:00"))
-            posting_day = datetime.now(ZoneInfo(timezone)).date()
+            now = datetime.now(ZoneInfo(timezone))
+            posting_day = now.date()
+            if automatic:
+                occupied = set()
+                for item in self.publish_queue.list_items():
+                    if item.get("scheduled_at") and item.get("status") != "rejected":
+                        occupied.add(datetime.fromisoformat(item["scheduled_at"]).astimezone(ZoneInfo(timezone)).date())
+                for job in self.job_queue.list_jobs(("queued", "running", "paused")):
+                    payload = job.get("payload") or {}
+                    if job["kind"] == "daily_clip_pipeline" and payload.get("posting_day"):
+                        occupied.add(date.fromisoformat(payload["posting_day"]))
+                if now.time() >= first:
+                    posting_day += timedelta(days=1)
+                while posting_day in occupied:
+                    posting_day += timedelta(days=1)
         except Exception as exc:
-            QMessageBox.warning(self, "Invalid schedule", str(exc))
-            return
+            raise ValueError("Invalid schedule: " + str(exc)) from exc
         output = Path(self.settings.get("output_directory", str(Path.home() / "Videos" / "VODRIFT")))
         self.db.record_processing(
             vod["id"], "daily_clip_pipeline", "running",
@@ -1978,6 +2024,7 @@ class MainWindow(QMainWindow):
         try:
             job_id = self.job_queue.enqueue("daily_clip_pipeline", {
                 "vod_id": vod["id"],
+                "automatic": automatic,
                 "source": str(source),
                 "output": str(output),
                 "posting_day": posting_day.isoformat(),
@@ -1990,8 +2037,7 @@ class MainWindow(QMainWindow):
             })
         except (JobError, OSError, ValueError) as exc:
             self.db.record_processing(vod["id"], "daily_clip_pipeline", "failed", str(exc))
-            QMessageBox.warning(self, "Could not queue pipeline", str(exc))
-            return
+            raise
         self.statusBar().showMessage(f"Daily clip job #{job_id} queued. Processing in the background…")
 
     def _selected_job_id(self):
@@ -2144,6 +2190,8 @@ class MainWindow(QMainWindow):
             self.close()
 
     def closeEvent(self, event):
+        if getattr(self, "twitch_auto_timer", None):
+            self.twitch_auto_timer.stop()
         if getattr(self, "twitch_download_worker", None) and self.twitch_download_worker.isRunning():
             event.ignore()
             self._closing_download = True
@@ -2403,14 +2451,47 @@ class MainWindow(QMainWindow):
         self.twitch_connect.setEnabled(not bool(access)); self.twitch_disconnect.setEnabled(bool(access))
 
     def disconnect_twitch(self):
+        if self.twitch_download_worker and self.twitch_download_worker.isRunning():
+            QMessageBox.information(self, "Download running", "Cancel the active download before disconnecting.")
+            return
+        if self.twitch_vod_worker and self.twitch_vod_worker.isRunning():
+            QMessageBox.information(self, "Twitch request running", "Disconnect after the current refresh finishes.")
+            return
+        self.auto_twitch_checkbox.setChecked(False)
+        self._auto_attempted_ids.clear()
         clear_tokens(); self.twitch_vods=[]; self.twitch_table.setRowCount(0); self.refresh_twitch_status(); self.refresh_overview()
 
-    def fetch_twitch_vods(self):
+    def _toggle_auto_twitch(self, enabled):
+        if enabled:
+            answer = QMessageBox.question(self, "Enable experimental automation",
+                "Download your own newest public Twitch archive, using an unofficial downloader where permitted, and automatically prepare two clips for approval? Downloads may use up to 20 GiB each. Nothing is published without approval.")
+            if answer != QMessageBox.StandardButton.Yes:
+                self.auto_twitch_checkbox.blockSignals(True)
+                self.auto_twitch_checkbox.setChecked(False)
+                self.auto_twitch_checkbox.blockSignals(False)
+                return
+        self.settings["auto_twitch_enabled"] = bool(enabled)
+        save_settings(self.settings)
+        if enabled:
+            self._auto_attempted_ids.clear()
+            self._tick_auto_twitch()
+
+    def _tick_auto_twitch(self):
+        if not self.settings.get("auto_twitch_enabled", False) or not load_tokens()[0]:
+            return
+        if any(worker and worker.isRunning() for worker in (self.twitch_download_worker, self.twitch_vod_worker)):
+            return
+        if self.job_queue.list_jobs(("queued", "running", "paused")):
+            return
+        self.fetch_twitch_vods(automatic=True)
+
+    def fetch_twitch_vods(self, *, automatic=False):
         client_id=self.twitch_client_id.text().strip()
         if not client_id:
             QMessageBox.information(self,"Client ID required","Enter the Twitch Client ID in the box above."); return
         if self.twitch_vod_worker and self.twitch_vod_worker.isRunning():
             return
+        self._automatic_fetch = automatic
         self.settings["twitch_client_id"]=client_id
         save_settings(self.settings)
         self.twitch_refresh.setEnabled(False)
@@ -2437,16 +2518,31 @@ class MainWindow(QMainWindow):
                         cell.setData(Qt.ItemDataRole.UserRole,vod.get("id"))
                     self.twitch_table.setItem(i,j,cell)
             self.twitch_status.setText(f"Loaded {len(self.twitch_vods)} archived Twitch VOD(s) (up to the latest 100).")
+            if self._automatic_fetch and self.settings.get("auto_twitch_enabled", False):
+                candidates = [v for v in vods if v.get("viewable") == "public" and v.get("type") == "archive"]
+                if candidates:
+                    latest = max(candidates, key=lambda v: v.get("created_at", ""))
+                    item = self.db.get_vod(self.db.add_twitch_vod(latest))
+                    external_id = str(latest["id"])
+                    if item and item.get("source") == "local" and Path(item["file_path"]).is_file():
+                        if external_id not in self._auto_attempted_ids:
+                            self._auto_attempted_ids.add(external_id)
+                            self._queue_daily_batch(item, automatic=True)
+                    elif item and external_id not in self._auto_attempted_ids:
+                        self._auto_attempted_ids.add(external_id)
+                        self._start_twitch_download(item, automatic=True)
         except Exception as exc:
             self.twitch_status.setText("Twitch VODs were fetched, but could not be saved to the library.")
-            QMessageBox.warning(self,"Could not save Twitch VODs",str(exc))
+            if not self._automatic_fetch:
+                QMessageBox.warning(self,"Could not save Twitch VODs",str(exc))
         finally:
             self.twitch_refresh.setEnabled(True)
 
     def _twitch_vods_failed(self, message: str):
         self.twitch_refresh.setEnabled(True)
         self.twitch_status.setText("Could not load Twitch VODs.")
-        QMessageBox.warning(self,"Could not load Twitch VODs",message)
+        if not self._automatic_fetch:
+            QMessageBox.warning(self,"Could not load Twitch VODs",message)
 
     def _selected_twitch_items(self):
         indexes={x.row() for x in self.twitch_table.selectionModel().selectedRows()}
