@@ -28,10 +28,11 @@ class TwitchDownloadTests(unittest.TestCase):
             self.assertEqual(client.verify_owned_archive("123"), record)
 
     def test_download_success_failure_and_cancel(self):
-        for scenario in ("success", "failed", "cancelled", "oversize"):
+        for scenario in ("success", "failed", "cancelled", "oversize", "truncated"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
-                folder = Path(tmp)
+                folder = Path(tmp).resolve()
                 client = Mock()
+                client.verify_owned_archive.return_value = {"duration": "1m40s"}
                 events = []
                 stop = [False]
 
@@ -56,7 +57,7 @@ class TwitchDownloadTests(unittest.TestCase):
 
                 with patch("app.integrations.twitch.downloader.shutil.which", return_value="ffmpeg"), \
                      patch("app.integrations.twitch.downloader.shutil.disk_usage", return_value=Mock(free=10 * 1024**3)), \
-                     patch("app.integrations.twitch.downloader.probe_duration", return_value=100.0):
+                     patch("app.integrations.twitch.downloader.probe_duration", return_value=50.0 if scenario == "truncated" else 100.0):
                     kwargs = dict(downloader_factory=FakeDownloader, cancelled=lambda: stop[0],
                                   on_progress=events.append, max_bytes=100)
                     if scenario == "success":
