@@ -25,12 +25,13 @@ separate browser-to-desktop handoff. Reusing desktop PKCE minimizes changes.
 - Required video.publish scope, token lifetime and account identity validation.
 - Sanitized provider error messages and refresh-token rotation handling.
 - Offline regression tests using synthetic token responses.
+- Fernet-encrypted SQLite token vault with hashed opaque session handles, 30-day absolute session limit, account-bound refresh, transactional refresh rotation and local session deletion.
+- Independent backend-only CI; no cryptography dependency added to Windows packaging.
 
 ## Required before any public endpoint
 - Authenticated pairing protocol with random opaque handles, expiration, rate limits,
   atomic single-use state across processes, and bounded request bodies.
-- Encrypted durable server-side token vault, rotation-safe transaction/locking,
-  revoke/disconnect, retention/deletion policy, key rotation and secure backup.
+- Provision the staging persistent volume and encryption key; implement remote revoke/disconnect, expired-row cleanup, key rotation, retention/deletion policy and secure backup. The SQLite vault is deliberately single-replica; migrate to a scalable transactional store before multi-replica production use.
 - Provider API proxy with strict route/parameter allowlist and creator-scoped access.
 - Per-post review and consent, creator identity, visibility, captions, interaction
   settings, commercial-content disclosures and platform usage policies.
