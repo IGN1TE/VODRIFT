@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from app.integrations.tiktok.client import TikTokClient, TikTokError
 from app.publishing.queue import PublishingQueue, QueueError
 from app.services.publish_scheduler import run_due_once
+from app.publishing.runner import submit_due_approved
 
 
 class PublishSchedulerTests(unittest.TestCase):
@@ -45,8 +46,8 @@ class PublishSchedulerTests(unittest.TestCase):
             queue = PublishingQueue(root / "queue.sqlite3")
             item_id = queue.enqueue(video, timezone="UTC",
                                     scheduled_at=datetime.now(timezone.utc) - timedelta(minutes=1))
-            queue.approve(item_id)
-            client = TikTokClient(access_token="test-token")
+            queue.authorize_tiktok(item_id, "creator-1", "SELF_ONLY")
+            client = TikTokClient(access_token="test-token", account_id="creator-1")
             barrier = threading.Barrier(2)
             original_list = queue.list_items
 
@@ -89,6 +90,23 @@ class PublishSchedulerTests(unittest.TestCase):
             self.assertIn("simulated", final["last_error"])
 
 
+    def test_scheduler_requires_account_specific_upload_consent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            video = root / "clip.mp4"
+            video.write_bytes(b"video")
+            queue = PublishingQueue(root / "queue.sqlite3")
+            now = datetime.now(timezone.utc)
+            ids = [queue.enqueue(video, scheduled_at=now - timedelta(minutes=1)) for _ in range(3)]
+            queue.approve(ids[0])
+            queue.authorize_tiktok(ids[1], "other-account", "SELF_ONLY")
+            queue.authorize_tiktok(ids[2], "creator-1", "SELF_ONLY")
+            client = Mock(account_id="creator-1")
+            client.publish_approved.return_value = "remote"
+            result = submit_due_approved(queue, client, "PUBLIC_TO_EVERYONE", now)
+            client.publish_approved.assert_called_once_with(queue, ids[2], "SELF_ONLY")
+            self.assertEqual(len(result), 1)
+
     def test_upload_combines_trailing_bytes_into_last_chunk(self):
         with tempfile.TemporaryDirectory() as folder:
             video = Path(folder) / "clip.mp4"
@@ -110,8 +128,8 @@ class PublishSchedulerTests(unittest.TestCase):
             video.write_bytes(b"video")
             queue = PublishingQueue(root / "queue.sqlite3")
             item_id = queue.enqueue(video)
-            queue.approve(item_id)
-            client = TikTokClient(access_token="test-token")
+            queue.authorize_tiktok(item_id, "creator-1", "SELF_ONLY")
+            client = TikTokClient(access_token="test-token", account_id="creator-1")
             client.creator_info = Mock(return_value={"privacy_level_options": ["SELF_ONLY"]})
             client._json_request = Mock(return_value={"data": {"publish_id": "remote-id", "upload_url": "https://upload.example/video"}})
             client._upload_file = Mock(side_effect=TikTokError("temporary upload error"))
