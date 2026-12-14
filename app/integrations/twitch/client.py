@@ -57,3 +57,19 @@ class TwitchClient:
             cursor = payload.get("pagination", {}).get("cursor")
             if not cursor or not payload.get("data"): break
         return results
+
+    def verify_owned_archive(self, video_id: str) -> dict[str, Any]:
+        """Verify current ownership and archive availability before acquisition."""
+        if not isinstance(video_id, str) or not video_id.isascii() or not video_id.isdecimal():
+            raise TwitchError("Invalid Twitch VOD ID.")
+        identity = self.validate()
+        access, _ = load_tokens()
+        owner = identity.get("user_id")
+        if not owner or not access:
+            raise TwitchError("Reconnect your Twitch account.")
+        records = self._request("/videos", access, {"id": video_id}).get("data", [])
+        for record in records:
+            if (str(record.get("id")) == video_id and str(record.get("user_id")) == str(owner)
+                    and record.get("type") == "archive" and record.get("viewable") == "public"):
+                return record
+        raise TwitchError("This archive is not available as a public VOD owned by the connected account. Use Twitch Video Producer instead.")
